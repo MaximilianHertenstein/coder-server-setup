@@ -55,7 +55,8 @@ verlinkten Abschnitten (OPERATIONS/SECURITY/RESTORE/AGENTEN), nicht hier.
       (Zeilen 1–4 in §11)
 - [x] **IServ-OIDC aktiviert und getestet 2026-11-26:** Client von Simon,
       `OIDC_INTERNAL_HOST=10.0.0.1` in `/opt/coder/oidc.env`, Setup, IServ-
-      Login erfolgreich, lokale Anmeldung weiterhin erfolgreich
+      Login erfolgreich, lokale Anmeldung weiterhin erfolgreich. Reboot am
+      2026-11-27 mit aktivem OIDC überlebt
       ([OPERATIONS §3](OPERATIONS.md))
 - [x] **OIDC + Egress-Sperre gelöst 2026-11-26:** Ausnahme nur für das
       Compose-Netz zu `10.0.0.1:443`; Workspace-Netze bleiben gesperrt

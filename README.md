@@ -41,6 +41,8 @@ Repository.
 - **IServ-OIDC aktiv seit 2026-11-26:** IServ-Login und lokale Anmeldung
   funktionieren. Client-ID/Secret liegen nur in `/opt/coder/oidc.env`
   (600), die Discovery läuft über `OIDC_INTERNAL_HOST=10.0.0.1`.
+  Reboot am 2026-11-27 mit aktivem OIDC geprüft: Coder und die
+  DOCKER-USER-Ausnahme kommen wieder hoch.
   Aktivierung, Deaktivierung und Secret-Rotation: [OPERATIONS.md](OPERATIONS.md) §3.
 - **Noch offen vor Freigabe:** RTO inkl. VM-Boot, Restore-/Reset-Probe unter
   Last, Offsite-Zugriff proben, Wildcard-/Workspace-App-Test,
