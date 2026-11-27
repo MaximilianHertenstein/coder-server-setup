@@ -704,9 +704,9 @@ braucht weiterhin 80/443 bis zum Server.
 
 ### Betreiber (Auftraggeber)
 
-**Stand 2026-11-22:** Schritte 1–3 sind erledigt (Erstlauf 2026-10-14,
-Portlage und Zertifikat seit 2026-11-22). Offen sind das zweite Owner-Konto
-(Schritt 4) und die Abnahme (Schritt 5).
+**Stand 2026-11-27:** Schritte 1–4 sind erledigt (Erstlauf 2026-10-14,
+Portlage und Zertifikat seit 2026-11-22, zweites Owner-Konto seit
+2026-11-27). Offen ist die Abnahme (Schritt 5).
 
 1. **Vorab:** `sudo ./setup-coder.sh` am Zielserver ausführen (Warnung zu
    TLS ist bis zu Punkt 3 normal).

@@ -16,8 +16,8 @@ verlinkten Abschnitten (OPERATIONS/SECURITY/RESTORE/AGENTEN), nicht hier.
       `93.240.138.109`, Schul-Proxy → `10.16.1.13`, 80/443 und
       ACME-Challenges durchgereicht. `/healthz` = 200, Zertifikat gültig bis
       2027-02-20 ([OPERATIONS §11](OPERATIONS.md))
-- [ ] **zweites** Owner-Konto anlegen (§11 Betreiber Schritt 4: nicht ein
-      Zugang allein)
+- [x] **zweites Owner-Konto angelegt 2026-11-27** (§11 Betreiber Schritt 4:
+      Administration hängt nicht an einem Zugang)
 - [ ] **Abnahme** – Checks aus [§11 Schritt 5](OPERATIONS.md)/[OPERATIONS §5](OPERATIONS.md);
       `/healthz` ist jetzt 200. Offen: Test-Workspace anlegen und dessen
       App-URL vom Schulnetz-Client öffnen (Wildcard + On-Demand-TLS +
