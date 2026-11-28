@@ -232,7 +232,7 @@ Details stehen im `coder_templates`-README.
 | | |
 |---|---|
 | **Symptom** | Ein Workspace bleibt `failed`. Im Build-Log steht `Unable to create container with image sha256:…: pull access denied for sha256, repository does not exist or may require 'docker login'`. |
-| **Erwartete Ursache** | Das Template baut sein Image beim Workspace-Start mit einem gemeinsamen Tag. Bei vielen parallelen Starts überschreiben sich die Builds; der Container greift auf eine Image-ID zu, die ein anderer Lauf gerade ersetzt hat. Am 27.11.2026 bei 16 SQL-Starts zweimal passiert (`muqadas`, `sqlRomeo`). |
+| **Erwartete Ursache** | Das Template baut sein Image beim Workspace-Start mit einem gemeinsamen Tag. Bei vielen parallelen Starts überschreiben sich die Builds; der Container greift auf eine Image-ID zu, die ein anderer Lauf gerade ersetzt hat. Am 27.11.2026 zweimal passiert, bei 16 gleichzeitigen SQL-Starts. |
 | **Sichere Behebung** | Im Template-Repo das Image in der CI bauen und nach GHCR pushen, im Template nur noch referenzieren (`sql/VERSION`, kein `build` im `docker_image`), dann `coder templates push`. Der Workspace-Start zieht das Image einmal und baut nichts mehr. Am Server ist dafür nichts zu ändern. Das GHCR-Paket muss public sein oder der Docker-Daemon braucht einen Pull-Token. |
 
 ---
