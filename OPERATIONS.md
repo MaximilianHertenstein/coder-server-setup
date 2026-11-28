@@ -617,7 +617,7 @@ shellcheck -S warning tools/*.sh
 for f in tests/*.sh; do bash "$f"; done
 ```
 
-Aktueller Stand: alle 12 Dateien in `tests/` Exit 0, 406 `PASS`, 0 `FAIL`.
+Aktueller Stand: alle 12 Dateien in `tests/` Exit 0, 407 `PASS`, 0 `FAIL`.
 Die Skripte arbeiten mit Fakes/Fixtures in `/tmp` – sie brauchen weder Root
 noch einen Docker-Daemon und berühren keine Produktion. Die OIDC-Prüfung
 nutzt optional `docker compose config` (nur Konfigurationsauflösung, keine
