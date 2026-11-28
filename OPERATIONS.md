@@ -408,7 +408,11 @@ sudo journalctl -u fail2ban -n 50 --no-pager
 - Datasource `Prometheus` und das Dashboard „Server-Last" werden
   automatisch provisioniert (`/opt/coder/grafana/provisioning/`); weitere
   Dashboards als JSON in dasselbe Verzeichnis, bei Änderung startet das
-  Setup Grafana neu.
+  Setup Grafana neu. Das Dashboard zeigt CPU, RAM, Load, Wurzelpartition,
+  CPU-iowait, Disk-I/O-Auslastung, Disk-Durchsatz und I/O-Druck (PSI).
+  iowait und PSI sind die richtigen Werte, wenn Workspace-Starts hängen,
+  während die CPU niedrig wirkt; die Belegung der Partition sagt dazu
+  nichts.
 - Drei Alarmregeln in Prometheus (`/opt/coder/prometheus/rules/`):
   Coder-Target down, Root-Partition <10 % frei, letztes Backup älter als
   25 Stunden. Sichtbar unter `http://127.0.0.1:9090/alerts` bzw. in Grafana.

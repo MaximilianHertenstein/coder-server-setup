@@ -1134,6 +1134,88 @@ write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 
       "targets": [
         { "refId": "A", "expr": "100 * (1 - (node_filesystem_avail_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"} / node_filesystem_size_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"}))", "legendFormat": "/" }
       ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "CPU iowait",
+      "description": "Anteil der CPU-Zeit, in der auf I/O gewartet wurde. Hohe Werte zeigen eine langsame Platte oder viele parallele Starts, nicht Rechenlast.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "percent", "min": 0, "max": 100,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "single", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "avg(rate(node_cpu_seconds_total{mode=\"iowait\"}[5m])) * 100", "legendFormat": "iowait" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Disk-I/O-Auslastung",
+      "description": "Anteil der Zeit, in der das Gerät I/O-Anfragen bedient hat. 100 % heißt dauerhaft beschäftigt.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "percent", "min": 0, "max": 100,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "100 * rate(node_disk_io_time_seconds_total{device=~\"sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+|xvd[a-z]+\"}[5m])", "legendFormat": "{{device}}" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Disk-Durchsatz",
+      "description": "Gelesene und geschriebene Bytes pro Sekunde. Der Peak beim Workspace-Start zeigt Image-Build und MySQL-Seed.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "Bps", "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "rate(node_disk_read_bytes_total{device=~\"sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+|xvd[a-z]+\"}[5m])", "legendFormat": "lesen {{device}}" },
+        { "refId": "B", "expr": "rate(node_disk_written_bytes_total{device=~\"sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+|xvd[a-z]+\"}[5m])", "legendFormat": "schreiben {{device}}" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "I/O-Druck (PSI)",
+      "description": "PSI: Zeitanteil, in dem mindestens eine Aufgabe auf I/O gewartet hat bzw. alle Aufgaben blockiert waren. Das ist der direkteste Wert für gefühlte Trägheit.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "percent", "min": 0, "max": 100,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "rate(node_pressure_io_waiting_seconds_total[5m]) * 100", "legendFormat": "mind. eine Aufgabe wartet" },
+        { "refId": "B", "expr": "rate(node_pressure_io_stalled_seconds_total[5m]) * 100", "legendFormat": "alle Aufgaben warten" }
+      ]
     }
   ]
 }
