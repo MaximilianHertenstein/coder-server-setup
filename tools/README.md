@@ -1,9 +1,11 @@
-# Klassen-Accounts anlegen und löschen
+# Werkzeuge für den Betrieb
 
 `create-class-accounts.sh` legt für eine Klasse Coder-Konten an und erzeugt
 ein druckbares PDF mit Benutzername, E-Mail und Passwort.
 `delete-class-accounts.sh` löscht eine Klasse samt Workspaces wieder.
-Beide Skripte laufen auf dem Rechner des Betreibers, nicht auf dem Server.
+`diagnose.sh` liest Workspaces und Provisioner-Jobs und gibt sie anonymisiert
+aus (Abschnitt „Diagnose ohne Personendaten").
+Alle Skripte laufen auf dem Rechner des Betreibers, nicht auf dem Server.
 
 ## Voraussetzungen
 
@@ -170,3 +172,30 @@ coder users delete <name>       # löschen (Workspaces vorher aufräumen)
 
 Ein suspendiertes Konto kann sich nicht anmelden; die Workspaces bleiben
 erhalten. Vor dem Löschen die Workspaces des Kontos löschen.
+
+## Diagnose ohne Personendaten
+
+`diagnose.sh` liest alle Workspaces und die Provisioner-Jobs und ersetzt
+Namen durch IDs: Workspace-Namen werden zu `ws-<id>`, Besitzernamen zu
+`user-<id>`, E-Mail-Adressen zu `<email>`, Home-Pfade zu `/home/<user>`.
+Status, Zeitstempel, Dauer und Fehlertexte bleiben erhalten.
+
+```bash
+coder login https://coder.ghse-unterricht.de
+./tools/diagnose.sh                # letzte 24 Stunden
+./tools/diagnose.sh --since 7d
+```
+
+Voraussetzungen: `coder` (eingeloggt) und `jq`. Das Skript liest nur und
+gibt den Token nicht aus. Fehlt `CODER_URL`, wird der Host aus der
+coder-Konfiguration genommen.
+
+| Option | Bedeutung |
+|---|---|
+| `--since <dauer>` | Zeitfenster für Jobs, z. B. `24h`, `7d` |
+| `--limit <n>` | Anzahl der geladenen Jobs (Standard 200) |
+| `--from-json <dir>` | Kein Netzzugriff; liest `workspaces.json` und `jobs.json` aus `<dir>` |
+
+Die Ausgabe ist zur Weitergabe gedacht: keine Schülernamen, keine
+Workspace-Inhalte. Build-Logs werden bewusst nicht geladen, darin stehen
+Befehle und Dateipfade der Nutzer.
