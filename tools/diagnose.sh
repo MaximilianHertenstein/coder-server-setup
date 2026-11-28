@@ -171,14 +171,14 @@ jq -r -n \
   "| Job | Workspace | Template | Typ | Transition | Erstellt | Dauer | Fehler |",
   "|---|---|---|---|---|---|---|---|",
   ($jw | map(select(.status == "failed")) | sort_by(.created_at) | reverse | .[0:30][]
-    | "| \(.id[0:8]) | ws-\(.metadata.workspace_id | id8) | \(.metadata.template_name // "-") | \(.job_type) | \(.metadata.workspace_build_transition // "-") | \(.created_at[0:19]) | \(dur(.started_at; .completed_at)) | \(.error | clean($map)) |"),
+    | "| \(.id[0:8]) | \(if .metadata.workspace_id == null then "-" else "ws-" + (.metadata.workspace_id[0:8]) end) | \(.metadata.template_name // "-") | \(.type // "-") | \(.metadata.workspace_build_transition // "-") | \(.created_at[0:19]) | \(dur(.started_at; .completed_at)) | \(.error | clean($map)) |"),
   "",
   "## Laufende und wartende Jobs",
   "",
   "| Job | Workspace | Template | Status | Erstellt | Wartezeit |",
   "|---|---|---|---|---|---|",
   ($j | map(select(.status == "pending" or .status == "running")) | sort_by(.created_at) | .[0:30][]
-    | "| \(.id[0:8]) | ws-\(.metadata.workspace_id | id8) | \(.metadata.template_name // "-") | \(.status) | \(.created_at[0:19]) | \(dur(.created_at; $now)) |"),
+    | "| \(.id[0:8]) | \(if .metadata.workspace_id == null then "-" else "ws-" + (.metadata.workspace_id[0:8]) end) | \(.metadata.template_name // "-") | \(.status) | \(.created_at[0:19]) | \(dur(.created_at; $now)) |"),
   "",
   "## Hinweis",
   "",

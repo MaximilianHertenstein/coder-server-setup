@@ -58,7 +58,7 @@ cat > "${WORK}/fixture/jobs.json" <<'EOF'
     "started_at": "2026-11-27T13:06:28Z",
     "completed_at": "2026-11-27T13:07:31Z",
     "status": "failed",
-    "job_type": "workspace_build",
+    "type": "workspace_build",
     "error": "terraform apply: exit status 1 for muqadas, contact elnazalizada@ghse.de, see /home/elnazalizada/startup.log",
     "metadata": {
       "template_name": "sql",
@@ -73,7 +73,7 @@ cat > "${WORK}/fixture/jobs.json" <<'EOF'
     "started_at": null,
     "completed_at": null,
     "status": "pending",
-    "job_type": "workspace_build",
+    "type": "workspace_build",
     "error": null,
     "metadata": {
       "template_name": "sql",
@@ -140,6 +140,10 @@ grep -q 'failed: 1' "${OUT}" \
 grep -q 'pending: 1' "${OUT}" \
   && pass "Provisioner-Warteschlange ist enthalten" \
   || fail "Provisioner-Warteschlange fehlt"
+
+grep -q 'workspace_build' "${OUT}" \
+  && pass "Job-Typ wird ausgegeben" \
+  || fail "Job-Typ fehlt"
 
 grep -q '63s' "${OUT}" \
   && pass "Dauer wird aus start/complete berechnet" \
