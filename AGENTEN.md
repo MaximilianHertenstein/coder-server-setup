@@ -135,11 +135,16 @@ coder users create --username template-agent \
   --login-type none --full-name "Template Agent"
 coder users edit-roles --roles member,template-admin template-agent
 coder tokens create --user template-agent -n github-deploy --lifetime 90d \
-  --scope coder:templates.author
+  --scope coder:templates.author --scope coder:templates.build \
+  --scope organization:read --scope user:read
 ```
 
-Der Deploy-Token ist bewusst gescopet: `coder:templates.author` erlaubt
-Dateien und Templates, aber keine Nutzer, Rollen oder Server-Einstellungen.
+Der Deploy-Token ist bewusst gescopet: Templates und Dateien lesen und
+schreiben, Organisation und Nutzer nur lesen (der Push löst die Organisation
+des angemeldeten Nutzers auf). Keine Workspaces, keine Rollen, keine
+Server-Einstellungen. `user:read` macht die Nutzerliste lesbar – bewusster
+Kompromiss, weil `coder templates push` ohne dieses Recht mit
+`get organizations` abbricht (2026-11-28 auf dem Testhost verifiziert).
 Falls die Action mit 403 abbricht, fehlt eine Berechtigung – dann eng
 nachziehen, nicht auf `coder:all` gehen.
 
