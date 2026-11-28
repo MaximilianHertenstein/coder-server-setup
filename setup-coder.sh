@@ -680,6 +680,11 @@ ${OIDC_COMPOSE_BLOCK}
       - CODER_PROMETHEUS_ENABLE=true
       - CODER_PROMETHEUS_COLLECT_AGENT_STATS=true
       - CODER_PROMETHEUS_ADDRESS=0.0.0.0:2112
+      # 16 gleichzeitige Workspace-Starts: Standard sind 3 Daemons; 6
+      # halbiert die Wartezeit (gemessen 27.11.2026: Queue bis 129 s).
+      # Jeder Daemon ist ein Terraform-Prozess; bei knappem RAM wieder
+      # auf 3–4 senken.
+      - CODER_PROVISIONER_DAEMONS=6
       # B6: Telemetrie an Coder, Inc. bewusst aus – unabhängig davon, was der
       # Build aktuell standardmäßig tut.
       - CODER_TELEMETRY_ENABLE=false

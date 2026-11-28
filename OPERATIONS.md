@@ -413,6 +413,10 @@ sudo journalctl -u fail2ban -n 50 --no-pager
   iowait und PSI sind die richtigen Werte, wenn Workspace-Starts hängen,
   während die CPU niedrig wirkt; die Belegung der Partition sagt dazu
   nichts.
+- **Workspace-Starts:** `CODER_PROVISIONER_DAEMONS=6` in der Compose-Datei
+  (Coder-Standard ist 3). Bei 16 parallelen Starts bleiben die Jobs damit
+  in zwei statt in sechs Wellen. Jeder Daemon ist ein Terraform-Prozess;
+  bei knappem RAM wieder auf 3–4 senken.
 - Drei Alarmregeln in Prometheus (`/opt/coder/prometheus/rules/`):
   Coder-Target down, Root-Partition <10 % frei, letztes Backup älter als
   25 Stunden. Sichtbar unter `http://127.0.0.1:9090/alerts` bzw. in Grafana.
