@@ -3,7 +3,9 @@
 Kurzfassung: Der Agent arbeitet nur auf dem Testhost (Hetzner) über einen
 SSH-Tunnel und einen eigenen Token. Du prüfst das Ergebnis, committest und
 pushst. Die GitHub Action überträgt das getestete Template auf den
-Schulserver. Der Agent hat keinen Produktionszugang.
+Schulserver. Zum Schulserver hat der Agent keinen SSH-Zugang und keinen
+dauerhaften Token; die Coder-API ruft er nur auf, wenn du ihm für eine
+konkrete Aufgabe einen kurzlebigen, lesenden Token gibst.
 
 Stand 2026-11-22: Der Schulserver ist öffentlich erreichbar
 (`https://coder.ghse-unterricht.de`, Zertifikat bis 2027-02-20), der
@@ -30,9 +32,11 @@ läuft Caddy gestoppt, Port 80/443 sind dort zu.
   Agent kann das Owner-Passwort zurücksetzen und sich Tokens selbst erzeugen.
   Der Token ist dort keine Sicherheitsgrenze, sondern Bequemlichkeit. Das ist
   vertretbar, weil der Host wegwerfbar ist und keine Produktionsdaten enthält.
-- **Schulserver:** Produktion. Kein SSH, kein Token, kein GitHub-Secret für
-  den Agenten. Templates gehen ausschließlich über die GitHub Action,
-  Stack-Änderungen ausschließlich über den Betreiber.
+- **Schulserver:** Produktion. Kein SSH und kein dauerhafter Token für den
+  Agenten, kein GitHub-Secret. Für eine benannte Diagnose kannst du einen
+  kurzlebigen, lesenden Token erzeugen; er gilt für diese eine Aufgabe und
+  wird danach gelöscht. Templates gehen ausschließlich über die GitHub
+  Action, Stack-Änderungen ausschließlich über den Betreiber.
 - **GitHub:** Der Agent hat keine Push-Rechte und keinen Admin-Zugang. Sonst
   könnte er das Deploy-Gate umgehen oder das Secret lesen.
 - Die echte Grenze sind Schulserver und GitHub, nicht der Hetzner-Token. Wird
@@ -40,7 +44,14 @@ läuft Caddy gestoppt, Port 80/443 sind dort zu.
 
 ### 2.2 Regeln
 
-- Der Agent bekommt nie einen Produktions-Token. Er sieht nur den Hetzner.
+- Der Agent bekommt keinen dauerhaften Produktions-Token. Ohne Auftrag sieht
+  er nur den Hetzner. Ein kurzfristiger Lesetoken für eine benannte Diagnose
+  ist erlaubt; er gehört in die Umgebungsvariable, nie in Chat oder Repo, und
+  wird nach der Aufgabe gelöscht.
+- Auf deinem Laptop liegt mit `~/.config/coderv2/session` ein CLI-Login für
+  den Schulserver. Das ist dein Zugang, kein Agent-Werkzeug, und der Agent
+  nutzt ihn nicht. Solange die Datei existiert, ist die API für jeden Prozess
+  auf dem Rechner erreichbar.
 - Kein Secret in Repo, Chat, Log oder Issue. Ablage: Umgebungsvariable oder
   Datei mit `600` außerhalb des Repos.
 - Der Agent committet und pusht nicht. Das machst du nach Durchsicht.
@@ -274,10 +285,24 @@ ss -tlnp | grep -E ':80\b|:443\b'      # leer, solange Caddy gestoppt ist
 Vor dem ersten Agentenlauf:
 
 - SSH zum Schulserver schlägt fehl.
-- Gegen `https://coder.ghse-unterricht.de` hat der Agent keinen Token und
-  kann auch keinen erzeugen.
+- Gegen `https://coder.ghse-unterricht.de` hat der Agent keinen dauerhaften
+  Token und kann sich keinen erzeugen. Ohne Auftrag keine API-Aufrufe.
 - `git config --get credential.helper` ist leer, `git remote -v` enthält
   keinen Token, und der Agent hat keinen GitHub-Admin-Zugang.
+
+### 7.1 Produktionsdiagnose
+
+Fehlerbilder aus der Produktion gehen über `tools/diagnose.sh`: Du führst
+es mit deinem Login aus, die Ausgabe enthält nur IDs, Status, Dauern und
+anonymisierte Fehlertexte. Diese Ausgabe darf der Agent sehen.
+
+```bash
+./tools/diagnose.sh --since 24h
+```
+
+Build-Logs (`coder logs`, `coder show --details`) enthalten Namen und
+Inhalte aus dem Workspace und bleiben bei dir; siehe
+[tools/README.md](tools/README.md#diagnose-ohne-personendaten).
 
 Fehlerbilder und Gegenmaßnahmen stehen in
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
