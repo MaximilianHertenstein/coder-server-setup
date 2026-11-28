@@ -185,7 +185,7 @@ Repository oder in ein eigenes vorrangiges Drop-In, Details in
 | PostgreSQL | `postgres:18-alpine` | keiner | nur im Compose-Netz |
 | Prometheus | `prom/prometheus:v3.16.0` (exakt) | 127.0.0.1:9090 | lokal |
 | node-exporter | `prom/node-exporter:v1.13.1` (exakt) | 127.0.0.1:9100 | lokal |
-| Grafana | `grafana/grafana:13.3.1` (exakt) | 127.0.0.1:3001 (keine ufw-Regel) | ausschließlich per SSH-Tunnel |
+| Grafana | `grafana/grafana:13.3.2` (exakt) | 127.0.0.1:3001 (keine ufw-Regel) | ausschließlich per SSH-Tunnel |
 | sshd, ufw, fail2ban, Cron | Debian-Pakete | 22/tcp | ufw `allow` + fail2ban |
 
 Volumes: `postgres_data`, `caddy_data`, `caddy_config`, `prometheus_data`,
@@ -206,7 +206,7 @@ Defaults stehen im Kopf von `setup-coder.sh`, überschreibbar per
 | `CODER_VERSION` | `v2.38.11` | exakter Coder-Image-Tag (mit `v`) |
 | `CADDY_VERSION` | `2.11` | Minor-Pin, Patch-Updates per `compose pull` |
 | `PROMETHEUS_VERSION` | `v3.16.0` | exakter Pin |
-| `GRAFANA_VERSION` | `13.3.1` | exakter Pin |
+| `GRAFANA_VERSION` | `13.3.2` | exakter Pin |
 | `NODE_EXPORTER_VERSION` | `v1.13.1` | exakter Pin |
 | `CODER_ALLOW_DOWNGRADE` | (leer) | nur `yes` erlaubt ein bewusstes Zurücksetzen einer Version |
 | `ACME_CA` | (leer) | optionaler eigener ACME-Endpunkt, z. B. Let's-Encrypt-Staging |

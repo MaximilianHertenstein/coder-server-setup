@@ -165,7 +165,7 @@ fi
 # Stand 2026-11-28 (Upstream-Stable geprüft: releases/latest bzw.
 # prerelease-Flags; alle Tags gegen die Registry bestätigt, HTTP 200):
 # Coder v2.38.11, Caddy 2.11 (Patch 2.11.9, Minor-Pin bleibt), Prometheus
-# v3.16.0, Grafana 13.3.1 (Major 13 am 2026-11-20 bewusst freigegeben;
+# v3.16.0, Grafana 13.3.2 (Major 13 am 2026-11-20 bewusst freigegeben;
 # Downgrade wäre Manuellearbeit - siehe Abschnitt "Downgrade-Schutz"),
 # node-exporter v1.13.1. Postgres 19 ist inzwischen stabil, bleibt aber
 # bewusst 18-alpine: ein Major-Wechsel ist Dump/Restore im Wartungsfenster
@@ -173,7 +173,7 @@ fi
 : "${CODER_VERSION:=v2.38.11}"             # https://github.com/coder/coder/releases prüfen
 : "${CADDY_VERSION:=2.11}"                # https://hub.docker.com/_/caddy/tags
 : "${PROMETHEUS_VERSION:=v3.16.0}"        # https://github.com/prometheus/prometheus/releases
-: "${GRAFANA_VERSION:=13.3.1}"            # https://github.com/grafana/grafana/releases
+: "${GRAFANA_VERSION:=13.3.2}"            # https://github.com/grafana/grafana/releases
 : "${NODE_EXPORTER_VERSION:=v1.13.1}"     # https://github.com/prometheus/node_exporter/releases
 # Admin-Adressen, die fail2ban nie sperren darf – NUR echte Admin-Plätze hier
 # eintragen, ausdrücklich NICHT die geteilte Schul-NAT: Rateversuche aus
