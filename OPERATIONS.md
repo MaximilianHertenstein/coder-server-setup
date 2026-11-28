@@ -89,7 +89,7 @@ Umgebungsvariablen; Tabelle in [README.md](README.md), Abschnitt
 
 ### IServ-OIDC (aktiv seit 2026-11-26)
 
-Coder v2.38.10 kann OIDC. Die Integration ist im Setup enthalten; ohne
+Coder v2.38.11 kann OIDC. Die Integration ist im Setup enthalten; ohne
 vollständige Zugangsdaten bleibt sie aus. Stand 2026-11-26: aktiv mit IServ,
 IServ-Login und lokale Anmeldung getestet. Die Quelle ist
 `/opt/coder/oidc.env` (root:root, 0600). Das Setup legt die Vorlage beim

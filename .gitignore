@@ -18,3 +18,8 @@ logs_*/
 coder_log.txt
 # Erzeugte Zugangsdaten-PDFs (Klartext-Passwörter):
 coder-zugaenge-*.pdf
+
+# Analyse-Artefakte (Screenshots, Build-Logs)
+auslastung/
+sami-logs/
+sami-logs.zip

@@ -222,7 +222,7 @@ render_compose() {
 #!/usr/bin/env bash
 set -euo pipefail
 . "${LIB}"
-CODER_VERSION=v2.38.10
+CODER_VERSION=v2.38.11
 CADDY_VERSION=2.11
 PROMETHEUS_VERSION=v3.16.0
 GRAFANA_VERSION=13.3.1
