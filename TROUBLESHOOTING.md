@@ -254,7 +254,7 @@ Details stehen im `coder_templates`-README.
 | **Symptom** | Direkt nach einem Reboot antwortet `https://…` nicht, oft mit `OpenSSL … unexpected eof` oder `premature end of file`. Nach ein bis zwei Minuten läuft alles. |
 | **Erwartete Ursache** | Docker startet Postgres, Coder und Caddy nacheinander. Caddy ist erst erreichbar, wenn sein Container oben ist; das ist Bootzeit, kein Fehler. |
 | **Prüfung** | `uptime -s` gegen `docker inspect coder-caddy --format '{{.State.StartedAt}}'` und `docker inspect coder --format '{{.State.StartedAt}}'`. Liegen die Zeiten nah beieinander, war es die Bootzeit. Im Dashboard zeigt die Kachel „Uptime" den Rücksprung auf 0. |
-| **Abgrenzung** | Ist die Seite **nur im Schulnetz** tot und von außen erreichbar, fehlt die `RETURN`-Regel in `DOCKER-USER` ([B8](#b8-öffentliche-443-fehler-nach-einem-neustart--503-und-tls-eof)). Prüfen: `sudo iptables -S DOCKER-USER`, `systemctl status coder-egress-firewall`. |
+| **Abgrenzung** | Ist die Seite **nur im Schulnetz** tot und von außen erreichbar, fehlt die `RETURN`-Regel in `DOCKER-USER` ([B8](#b8-aus-dem-schulnetz-ping-und-ssh-gehen-port-80443-nicht-docker-user)). Prüfen: `sudo iptables -S DOCKER-USER`, `systemctl status coder-egress-firewall`. |
 
 ---
 
