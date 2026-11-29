@@ -127,14 +127,19 @@ Agent verbindet nicht: kein `coder ssh`, keine Ports, keine App.
 
 ### 3.2 Schulserver: Deploy-Account
 
+Der Deploy-Account existiert bereits: `template-admin` mit der Rolle
+`template-admin`. Ein neuer Account ist nicht nötig. `coder users create
+--login-type none` ist seit Coder 2.38 abgekündigt und wird von der CLI
+abgelehnt; echte Service Accounts erfordern Premium, das auf dem Schulserver
+nicht läuft.
+
+Als Owner (`maximilian`) einen gescopten Token erzeugen und nach GitHub
+legen:
+
 ```
 coder login https://coder.ghse-unterricht.de        # als maximilian
 
-coder users create --username template-agent \
-  --email maximilian.hertenstein+template-agent@ghse.de \
-  --login-type none --full-name "Template Agent"
-coder users edit-roles --roles member,template-admin template-agent
-coder tokens create --user template-agent -n github-deploy --lifetime 90d \
+coder tokens create --user template-admin -n github-actions --lifetime 90d \
   --scope coder:templates.author --scope coder:templates.build \
   --scope organization:read --scope user:read
 ```
@@ -149,25 +154,25 @@ Falls die Action mit 403 abbricht, fehlt eine Berechtigung – dann eng
 nachziehen, nicht auf `coder:all` gehen.
 
 Für Eingriffe von Hand (Diagnose, Hotfix) lieber einen kurzlebigen Token
-erzeugen und danach löschen:
+des eigenen Owner-Kontos erzeugen und danach löschen:
 
 ```bash
-coder tokens create --user template-agent -n handeingriff --lifetime 8h \
+coder tokens create -n handeingriff --lifetime 8h \
   --scope coder:templates.author \
   --scope coder:workspaces.create \
   --scope coder:workspaces.access \
   --scope coder:workspaces.delete
 ```
 
-`member` ist Pflicht: `template-admin` darf Workspaces nur lesen. Der Account
-hat kein Passwort und kann sich nicht anmelden. Den Token nach GitHub legen,
-nicht in eine Datei im Repo.
+`template-admin` hat bewusst keine `member`-Rolle: Für den Template-Push ist
+sie nicht nötig, und eigene Workspaces soll dieser Account nicht anlegen.
+Den Token nach GitHub legen, nicht in eine Datei im Repo.
 
 ### 3.3 GitHub
 
 - **Variable** `CODER_URL` = `https://coder.ghse-unterricht.de` (keine URL ist
   ein Secret).
-- **Secret** `CODER_SESSION_TOKEN` = der 90-Tage-Token von `template-agent`.
+- **Secret** `CODER_SESSION_TOKEN` = der 90-Tage-Token von `template-admin`.
 - Optional ein Environment `production` mit Reviewer, damit ein Push nicht
   sofort deployt.
 
