@@ -237,6 +237,16 @@ Details stehen im `coder_templates`-README.
 
 ---
 
+### B10. `coder stop` auf einem fremden Workspace: `Resource not found`
+
+| | |
+|---|---|
+| **Symptom** | `coder stop <name>` oder `coder schedule stop <name>` bricht mit `error: Resource not found or you do not have access to this resource` ab, obwohl der Workspace existiert und das Konto Owner ist. |
+| **Ursache** | Die CLI löst den Workspace-Namen nur gegen die eigenen Workspaces auf. Für `stop` und `schedule stop` gibt es kein `--owner`. |
+| **Lösung** | Über die API mit der Workspace-ID (aus `coder list --all -o json`, Feld `id`): Stop-Build `POST /api/v2/workspaces/<id>/builds` mit `{"transition":"stop","template_version_id":"<aktuelle Version>"}`, Autostop `PUT /api/v2/workspaces/<id>/ttl` mit `{"ttl_ms":1800000}`. `tools/update-workspaces.sh` nutzt denselben Weg für Template-Versionen. Am 29.11.2026 so zwei fremde Workspaces gestoppt. |
+
+---
+
 ## C. Stack und Container
 
 ### C1. Ein Container läuft nicht / `[FEHLER] … läuft NICHT`
