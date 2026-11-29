@@ -46,7 +46,7 @@ Datei ab, setzt der Lauf sie ohne Vorwarnung deterministisch neu
 | `/etc/ssh/sshd_config.d/01-coder.conf` | SSH-Policy des Setups (Passwort ja, root nur Schlüssel), `sshd -T`-validiert | ja |
 | `/etc/apt/apt.conf.d/52-coder-reboot` | automatischer Reboot 03:00 | ja |
 | `/etc/systemd/system/coder-egress-firewall.service` | führt die Egress-Sperre nach `docker.service` und nach jedem Reboot aus | ja |
-| `/opt/coder/pull-workspace-images.sh` | zieht die `:latest`-Tags der vier vorinstallierten Workspace-Images | ja |
+| `/opt/coder/pull-workspace-images.sh` | zieht die `:latest`-Tags der fünf vorinstallierten Workspace-Images | ja |
 | `/etc/systemd/system/coder-image-pull.service` | Oneshot, ruft das Pull-Skript, Log nach `/var/log/coder-image-pull.log` | ja |
 | `/etc/systemd/system/coder-image-pull.timer` | täglich 04:30, `Persistent=true` | ja |
 | `/etc/logrotate.d/coder-image-pull` | Rotation des Pull-Logs | ja |

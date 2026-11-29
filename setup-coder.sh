@@ -1906,6 +1906,7 @@ IMAGES=(
   ghcr.io/maximilianhertenstein/coder-python:latest
   ghcr.io/maximilianhertenstein/coder-pandoc-typst:latest
   ghcr.io/maximilianhertenstein/coder-html-css:latest
+  ghcr.io/maximilianhertenstein/coder-java:latest
 )
 
 rc=0

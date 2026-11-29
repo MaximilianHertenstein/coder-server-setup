@@ -25,7 +25,7 @@ bash -n "${WORK}/pull.sh" 2>/dev/null \
   && pass "Pull-Skript ist syntaktisch gültig" \
   || fail "Pull-Skript hat Syntaxfehler"
 
-for img in coder-sql coder-python coder-pandoc-typst coder-html-css; do
+for img in coder-sql coder-python coder-pandoc-typst coder-html-css coder-java; do
   grep -q "ghcr.io/maximilianhertenstein/${img}:latest" "${WORK}/pull.sh" \
     && pass "Image ${img}:latest steht in der Liste" \
     || fail "Image ${img}:latest fehlt"
@@ -68,9 +68,9 @@ else
 fi
 
 PULLS=$(grep -c '^pull -q ghcr.io' "${WORK}/calls" || true)
-[ "${PULLS}" -eq 4 ] \
-  && pass "alle vier Images werden gezogen" \
-  || fail "Pull-Aufrufe: ${PULLS} (erwartet 4)"
+[ "${PULLS}" -eq 5 ] \
+  && pass "alle fünf Images werden gezogen" \
+  || fail "Pull-Aufrufe: ${PULLS} (erwartet 5)"
 
 grep -q '^image prune -f$' "${WORK}/calls" \
   && pass "verwaiste Layer werden aufgeräumt" \

@@ -172,7 +172,7 @@ erneutes Ausführen ausgelegt (Re-Run).
 
 Zusätzlich zieht ein Timer (`coder-image-pull.timer`) täglich um 04:30 die
 `:latest`-Tags der vorinstallierten Workspace-Images (`sql`, `python`,
-`pandoc-typst`, `html-css`). Damit ist der erste Workspace-Start nach einer
+`pandoc-typst`, `html-css`, `java`). Damit ist der erste Workspace-Start nach einer
 Versionsänderung ein Manifest-Abruf statt eines Downloads von mehreren GB.
 Die Image-Liste steht in `setup-coder.sh` und wird bei jedem Lauf neu
 geschrieben.
