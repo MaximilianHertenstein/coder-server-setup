@@ -199,3 +199,23 @@ coder-Konfiguration genommen.
 Die Ausgabe ist zur Weitergabe gedacht: keine Schülernamen, keine
 Workspace-Inhalte. Build-Logs werden bewusst nicht geladen, darin stehen
 Befehle und Dateipfade der Nutzer.
+
+## Workspaces auf eine neue Template-Version heben
+
+`update-workspaces.sh` setzt gestoppte Workspaces eines Templates auf die
+aktive Version, **ohne sie zu starten**.
+
+Nicht `coder update` dafür verwenden: Laut Hilfe startet es den Workspace
+(„Will update and start a given workspace"). Bei 56 Workspaces würden alle
+gleichzeitig starten und Images ziehen.
+
+```bash
+./tools/update-workspaces.sh --template sql            # Trockenlauf
+./tools/update-workspaces.sh --template sql --apply    # ausführen
+./tools/update-workspaces.sh --template sql --workspace muqadas --apply
+```
+
+Das Skript erzeugt einen Build mit Transition `stop`: Terraform übernimmt
+die neue Version, der Workspace bleibt gestoppt. Laufende Workspaces werden
+übersprungen. Voraussetzungen: `coder` (eingeloggt) oder
+`CODER_URL` + `CODER_SESSION_TOKEN`, `curl`, `jq`.
