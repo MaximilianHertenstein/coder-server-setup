@@ -1221,6 +1221,26 @@ write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 
         { "refId": "A", "expr": "rate(node_pressure_io_waiting_seconds_total[5m]) * 100", "legendFormat": "mind. eine Aufgabe wartet" },
         { "refId": "B", "expr": "rate(node_pressure_io_stalled_seconds_total[5m]) * 100", "legendFormat": "alle Aufgaben warten" }
       ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Uptime (seit dem letzten Boot)",
+      "description": "Zeit seit dem letzten Boot. Ein Ruecksprung auf 0 markiert einen Reboot; die Luecke davor zeigt, wie lange der Host weg war.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "dtdurations", "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "single", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "time() - node_boot_time_seconds", "legendFormat": "seit Boot" }
+      ]
     }
   ]
 }

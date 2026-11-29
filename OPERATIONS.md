@@ -414,7 +414,8 @@ sudo journalctl -u fail2ban -n 50 --no-pager
   automatisch provisioniert (`/opt/coder/grafana/provisioning/`); weitere
   Dashboards als JSON in dasselbe Verzeichnis, bei Änderung startet das
   Setup Grafana neu. Das Dashboard zeigt CPU, RAM, Load, Wurzelpartition,
-  CPU-iowait, Disk-I/O-Auslastung, Disk-Durchsatz und I/O-Druck (PSI).
+  CPU-iowait, Disk-I/O-Auslastung, Disk-Durchsatz, I/O-Druck (PSI) und
+  die Uptime seit dem letzten Boot.
   iowait und PSI sind die richtigen Werte, wenn Workspace-Starts hängen,
   während die CPU niedrig wirkt; die Belegung der Partition sagt dazu
   nichts.
@@ -624,7 +625,7 @@ shellcheck -S warning tools/*.sh
 for f in tests/*.sh; do bash "$f"; done
 ```
 
-Aktueller Stand: alle 14 Dateien in `tests/` Exit 0, 443 `PASS`, 0 `FAIL`.
+Aktueller Stand: alle 15 Dateien in `tests/` Exit 0, 450 `PASS`, 0 `FAIL`.
 Die Skripte arbeiten mit Fakes/Fixtures in `/tmp` – sie brauchen weder Root
 noch einen Docker-Daemon und berühren keine Produktion. Die OIDC-Prüfung
 nutzt optional `docker compose config` (nur Konfigurationsauflösung, keine
