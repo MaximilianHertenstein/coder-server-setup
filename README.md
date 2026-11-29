@@ -35,7 +35,7 @@ Repository.
   `https://coder.ghse-unterricht.de/healthz` liefert 200, das
   Let's-Encrypt-Zertifikat ist ausgestellt (gültig bis 2027-02-20). Offen ist
   nur noch der App-Test über eine echte Workspace-URL.
-- **Getestet:** alle lokalen Tests (13 Dateien, 418 `PASS`, 0 `FAIL`),
+- **Getestet:** alle lokalen Tests (14 Dateien, 443 `PASS`, 0 `FAIL`),
   mehrfache Voll-Läufe auf einer Test-VM (je 0 `[FEHLER]`), Restore-Pfad A
   komplett geprobt (Datenprobe = 1, RTO rund 2 Minuten ohne VM-Boot).
 - **IServ-OIDC aktiv seit 2026-11-26:** IServ-Login und lokale Anmeldung
@@ -170,6 +170,13 @@ erneutes Ausführen ausgelegt (Re-Run).
 | 6 | Tägliches Datenbank-Backup | `backup.sh`, Cron 01:00, logrotate, Testlauf, Kopie der `RESTORE.md`, Erfolgs-Metrik |
 | 7 | Abschlusscheck & Zusammenfassung | Container, Socket-GID, `/healthz`, Wildcard-DNS, Nutzer-/Owner-Hinweis; `[FEHLER]` → Exit 1 |
 
+Zusätzlich zieht ein Timer (`coder-image-pull.timer`) täglich um 04:30 die
+`:latest`-Tags der vorinstallierten Workspace-Images (`sql`, `python`,
+`pandoc-typst`, `html-css`). Damit ist der erste Workspace-Start nach einer
+Versionsänderung ein Manifest-Abruf statt eines Downloads von mehreren GB.
+Die Image-Liste steht in `setup-coder.sh` und wird bei jedem Lauf neu
+geschrieben.
+
 Verwaltete Dateien werden atomar geschrieben und bei Abweichung
 deterministisch neu gesetzt – Hand-Anpassungen an generierten Dateien
 gehen beim nächsten Lauf verloren; gewollte Anpassungen gehören ins
@@ -274,7 +281,7 @@ shellcheck -S warning tools/*.sh
 for f in tests/*.sh; do bash "$f" || echo "ROT: $f"; done
 ```
 
-Aktueller Stand: alle 13 Testskripte Exit 0 (418 `PASS`, 0 `FAIL`);
+Aktueller Stand: alle 14 Testskripte Exit 0 (443 `PASS`, 0 `FAIL`);
 `bash -n` und `shellcheck -S warning` ohne Befund. Die Tests belegen das
 Verhalten einzelner Codestellen anhand von Fakes und Fixtures – **nicht**
 einen vollständigen Setup-Lauf, echtes ufw/fail2ban/Docker/Caddy-Verhalten

@@ -46,6 +46,10 @@ Datei ab, setzt der Lauf sie ohne Vorwarnung deterministisch neu
 | `/etc/ssh/sshd_config.d/01-coder.conf` | SSH-Policy des Setups (Passwort ja, root nur Schlüssel), `sshd -T`-validiert | ja |
 | `/etc/apt/apt.conf.d/52-coder-reboot` | automatischer Reboot 03:00 | ja |
 | `/etc/systemd/system/coder-egress-firewall.service` | führt die Egress-Sperre nach `docker.service` und nach jedem Reboot aus | ja |
+| `/opt/coder/pull-workspace-images.sh` | zieht die `:latest`-Tags der vier vorinstallierten Workspace-Images | ja |
+| `/etc/systemd/system/coder-image-pull.service` | Oneshot, ruft das Pull-Skript, Log nach `/var/log/coder-image-pull.log` | ja |
+| `/etc/systemd/system/coder-image-pull.timer` | täglich 04:30, `Persistent=true` | ja |
+| `/etc/logrotate.d/coder-image-pull` | Rotation des Pull-Logs | ja |
 | `/etc/docker/daemon.json` | Log-Limit json-file 10 MB × 3 (nur beim Fehlen geschrieben) | nein |
 | `/etc/apt/apt.conf.d/20auto-upgrades` | via debconf von unattended-upgrades | nein |
 | `/etc/apt/sources.list.d/docker.list`, `/etc/apt/keyrings/docker.gpg` | Docker-apt-Repo (Fingerprint geprüft) | nein |
@@ -384,6 +388,7 @@ meldet jeden Punkt einzeln.
 | Log | Inhalt | Rotation |
 |---|---|---|
 | `/var/log/coder-backup.log` | Ausgabe des Backup-Crons | weekly, 8, compress |
+| `/var/log/coder-image-pull.log` | Ausgabe des nächtlichen Image-Pulls | weekly, 8, compress |
 | Container-Logs | `json-file`, 10 MB × 3 pro Container | intern begrenzt |
 | `journalctl -u fail2ban`, `-u ssh`, `-u cron`, `-u unattended-upgrades` | Systemdienste | Debian-Defaults |
 
@@ -599,12 +604,14 @@ Ein grünes Backup ist **kein** Restore-Nachweis. Verifikation und Ablauf:
 |---|---|---|
 | Datenbank-Backup | täglich 01:00 | `/etc/cron.d/coder-backup` |
 | Workspace-Egress-Sperre anwenden | bei jedem Boot und bei jedem Setup-Lauf | `coder-egress-firewall.service` → `/opt/coder/workspace-egress.sh` |
+| Workspace-Images vorziehen | täglich 04:30 (nach dem Reboot-Fenster) | `coder-image-pull.timer` → `/opt/coder/pull-workspace-images.sh` |
 | Log-Rotation Backup-Log | wöchentlich | `/etc/logrotate.d/coder-backup` |
 | Debian-Paketupdates + Reboot 03:00 (ohne Docker Engine) | Debian-Default | unattended-upgrades, `52-coder-reboot` |
 | Coder-/Stack-Update | **nie automatisch** | manueller Setup-Lauf (Abschnitt 7) |
 | Docker-Engine-/Compose-Update | **nie automatisch**, mind. monatlich + bei kritischen CVEs im Wartungsfenster | manuelles APT-Upgrade, siehe Abschnitt 7 |
 
 Prüfen: `systemctl is-active cron`, `ls -l /etc/cron.d/`,
+`systemctl list-timers coder-image-pull.timer --no-pager`,
 `systemctl status apt-daily-upgrade.timer --no-pager`.
 
 ## 10. Tests
@@ -617,7 +624,7 @@ shellcheck -S warning tools/*.sh
 for f in tests/*.sh; do bash "$f"; done
 ```
 
-Aktueller Stand: alle 13 Dateien in `tests/` Exit 0, 418 `PASS`, 0 `FAIL`.
+Aktueller Stand: alle 14 Dateien in `tests/` Exit 0, 443 `PASS`, 0 `FAIL`.
 Die Skripte arbeiten mit Fakes/Fixtures in `/tmp` – sie brauchen weder Root
 noch einen Docker-Daemon und berühren keine Produktion. Die OIDC-Prüfung
 nutzt optional `docker compose config` (nur Konfigurationsauflösung, keine

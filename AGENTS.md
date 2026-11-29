@@ -142,7 +142,8 @@ Run the host setup twice (idempotency) and check acceptance greps:
 (ssh-DENY 172.16.0.0/12 sits above the allow, exactly once),
 `iptables -S DOCKER-USER` (one DROP each for 10.0.0.0/8 and
 192.168.0.0/16, no duplicates), `ss -tlnp | grep 3001`,
-`ls /etc/cron.d/`, Prometheus alert-rule count.
+`ls /etc/cron.d/`, `systemctl list-timers coder-image-pull.timer`,
+Prometheus alert-rule count.
 
 Pitfalls learned here:
 

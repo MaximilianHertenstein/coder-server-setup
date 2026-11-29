@@ -1863,6 +1863,95 @@ else
   warn "RESTORE.md liegt nicht neben setup-coder.sh – kein Runbook auf Server abgelegt"
 fi
 
+# ==========================================================
+# Workspace-Images vorziehen (Template-Repo, <template>/VERSION)
+#
+# Die Templates referenzieren ghcr.io/.../coder-<template>:vN; die CI pusht
+# zusaetzlich :latest. Ein naechtlicher Pull der :latest-Tags laedt dieselben
+# Layer (Docker adressiert sie per Digest), damit der Start nur noch Manifest
+# und Config zieht. Ohne das zieht der erste Start nach einer Versionsaenderung
+# mehrere GB, und 16 gleichzeitige Starts warten auf dieselbe Leitung.
+#
+# Neues Template mit VERSION im Template-Repo -> Liste im Skript ergaenzen.
+# Bewusst KEIN automatisches Loeschen getaggter Images: das wuerde beim
+# naechsten Start erneut Traffic erzeugen.
+# ==========================================================
+write_managed "/opt/coder/pull-workspace-images.sh" 755 - <<'EOF'
+#!/bin/bash
+# Zieht die :latest-Tags der vorinstallierten Workspace-Images.
+set -euo pipefail
+
+IMAGES=(
+  ghcr.io/maximilianhertenstein/coder-sql:latest
+  ghcr.io/maximilianhertenstein/coder-python:latest
+  ghcr.io/maximilianhertenstein/coder-pandoc-typst:latest
+  ghcr.io/maximilianhertenstein/coder-html-css:latest
+)
+
+rc=0
+for img in "${IMAGES[@]}"; do
+  if out="$(docker pull -q "$img" 2>&1)"; then
+    printf '%s ok %s %s\n' "$(date -Is)" "$img" "$out"
+  else
+    printf '%s FEHLER %s: %s\n' "$(date -Is)" "$img" "$out"
+    rc=1
+  fi
+done
+
+# Nur verwaiste Layer entfernen; getaggte Images bleiben.
+docker image prune -f >/dev/null 2>&1 || true
+
+exit "$rc"
+EOF
+
+write_managed "/etc/systemd/system/coder-image-pull.service" 644 - <<'EOF'
+[Unit]
+Description=Workspace-Images aus GHCR vorziehen
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/coder/pull-workspace-images.sh
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=append:/var/log/coder-image-pull.log
+StandardError=append:/var/log/coder-image-pull.log
+EOF
+
+write_managed "/etc/systemd/system/coder-image-pull.timer" 644 - <<'EOF'
+[Unit]
+Description=Täglich Workspace-Images vorziehen
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+write_managed "/etc/logrotate.d/coder-image-pull" 644 "coder-image-pull-logrotate" <<'EOF'
+/var/log/coder-image-pull.log {
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+EOF
+
+systemctl daemon-reload
+systemctl enable --now coder-image-pull.timer > /dev/null 2>&1
+if systemctl is-enabled --quiet coder-image-pull.timer \
+  && systemctl is-active --quiet coder-image-pull.timer; then
+  ok "Timer coder-image-pull aktiv (täglich 04:30, Log /var/log/coder-image-pull.log)"
+else
+  fail "Timer coder-image-pull ist nicht aktiv – prüfen mit: sudo systemctl status coder-image-pull.timer"
+fi
+
 echo "############################################################"
 echo "# [7/7] Abschlusscheck & Zusammenfassung"
 echo "############################################################"
