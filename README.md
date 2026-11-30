@@ -100,8 +100,8 @@ TLS-Passthrough inklusive. Wer was anfordert, steht in
 Stand 2026-11-22 sind DNS, Portweiterleitung und TLS erfüllt; die Liste
 bleibt die Prüfliste für einen Neuaufbau.
 
-Der Zielserver hat 128 GB RAM und 1,5 TB Speicher (Stand 2026-11-30). Die
-Limits der Workspaces (2 vCPU / 2 GB, siehe
+Der Zielserver hat 128 GB RAM, 12 vCPU und 1,5 TB Speicher (Stand
+2026-11-30). Die Limits der Workspaces (2 vCPU / 4 GB, siehe
 [coder_templates/README.md](../coder_templates/README.md)) sind Obergrenzen,
 keine Reservierung: Der Host gibt nur heraus, was ein Workspace tatsächlich
 benutzt.
