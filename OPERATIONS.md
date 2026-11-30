@@ -299,8 +299,8 @@ Seit 2026-11-22 ist der öffentliche Pfad aktiv (DNS, Proxy, TLS); der
 `healthz`-Check muss 200 liefern. Vorher war Code 000 normal.
 
 ```bash
-# Alle sechs Container laufen
-for c in coder-postgres coder coder-caddy coder-prometheus coder-node-exporter coder-grafana; do
+# Alle sieben Container laufen
+for c in coder-postgres coder coder-caddy coder-prometheus coder-node-exporter coder-cadvisor coder-grafana; do
   sudo docker inspect -f '{{.Name}} {{.State.Running}}' "$c"
 done
 
@@ -321,6 +321,7 @@ echo | openssl s_client -connect coder.ghse-unterricht.de:443 \
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9090/-/healthy   # Prometheus
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3001/login        # Grafana
 curl -s http://127.0.0.1:9100/metrics | head -n1                            # node-exporter
+curl -s 'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22cadvisor%22%7D'   # cAdvisor-Target
 
 # Coder hat Docker-Socket-Zugriff (Gruppe muss die aktuelle docker-GID enthalten)
 sudo docker inspect --format '{{json .HostConfig.GroupAdd}}' coder
@@ -414,11 +415,15 @@ sudo journalctl -u fail2ban -n 50 --no-pager
   automatisch provisioniert (`/opt/coder/grafana/provisioning/`); weitere
   Dashboards als JSON in dasselbe Verzeichnis, bei Änderung startet das
   Setup Grafana neu. Das Dashboard zeigt CPU, RAM, Load, Wurzelpartition,
-  CPU-iowait, Disk-I/O-Auslastung, Disk-Durchsatz, I/O-Druck (PSI) und
-  die Uptime seit dem letzten Boot.
+  CPU-iowait, Disk-I/O-Auslastung, Disk-Durchsatz, I/O-Druck (PSI), die
+  Uptime seit dem letzten Boot sowie je Workspace CPU, Speicher und
+  CPU-Drosselung (cAdvisor: `container_cpu_cfs_throttled_periods_total`,
+  `container_memory_working_set_bytes`).
   iowait und PSI sind die richtigen Werte, wenn Workspace-Starts hängen,
   während die CPU niedrig wirkt; die Belegung der Partition sagt dazu
-  nichts.
+  nichts. Die Drosselungs-Kachel ist der Gegenbeweis zur Serverlast: hohe
+  Werte bei niedriger CPU heißen, dass ein Container an seinem eigenen
+  Limit steht.
 - **Workspace-Starts:** `CODER_PROVISIONER_DAEMONS=6` in der Compose-Datei
   (Coder-Standard ist 3). Bei 16 parallelen Starts bleiben die Jobs damit
   in zwei statt in sechs Wellen. Jeder Daemon ist ein Terraform-Prozess;

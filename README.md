@@ -2,7 +2,7 @@
 
 Installation und Wartung eines Coder-Servers auf einer Debian-13-VM. Ein
 Skript (`setup-coder.sh`) baut den kompletten Stack auf: Caddy (Reverse
-Proxy + TLS), Coder, PostgreSQL, Prometheus/Grafana/node-exporter, Firewall
+Proxy + TLS), Coder, PostgreSQL, Prometheus/Grafana/node-exporter/cAdvisor, Firewall
 (ufw + fail2ban), automatische Sicherheitsupdates, tägliche Datenbank-Backups
 und die Wartungsskripte für Backup, Reset und Workspace-Egress-Sperre.
 
@@ -198,6 +198,7 @@ Repository oder in ein eigenes vorrangiges Drop-In, Details in
 | PostgreSQL | `postgres:18-alpine` | keiner | nur im Compose-Netz |
 | Prometheus | `prom/prometheus:v3.16.0` (exakt) | 127.0.0.1:9090 | lokal |
 | node-exporter | `prom/node-exporter:v1.13.1` (exakt) | 127.0.0.1:9100 | lokal |
+| cAdvisor | `ghcr.io/google/cadvisor:v0.61.1` (exakt) | keiner (nur Compose-Netz) | nur Prometheus |
 | Grafana | `grafana/grafana:13.3.2` (exakt) | 127.0.0.1:3001 (keine ufw-Regel) | ausschließlich per SSH-Tunnel |
 | sshd, ufw, fail2ban, Cron | Debian-Pakete | 22/tcp | ufw `allow` + fail2ban |
 
@@ -221,6 +222,7 @@ Defaults stehen im Kopf von `setup-coder.sh`, überschreibbar per
 | `PROMETHEUS_VERSION` | `v3.16.0` | exakter Pin |
 | `GRAFANA_VERSION` | `13.3.2` | exakter Pin |
 | `NODE_EXPORTER_VERSION` | `v1.13.1` | exakter Pin |
+| `CADVISOR_VERSION` | `v0.61.1` | exakter Pin (Container-Metriken) |
 | `CODER_ALLOW_DOWNGRADE` | (leer) | nur `yes` erlaubt ein bewusstes Zurücksetzen einer Version |
 | `ACME_CA` | (leer) | optionaler eigener ACME-Endpunkt, z. B. Let's-Encrypt-Staging |
 | `FAIL2BAN_IGNORE_IP` | `127.0.0.1/8 ::1` | komma-getrennte Admin-Adressen, die fail2ban nicht bannen darf |
@@ -237,8 +239,9 @@ Dump/Restore in einem Wartungsfenster ([RESTORE.md](RESTORE.md)).
 ## Sicherheit und Hardening (Kurzfassung)
 
 - **Docker-Socket**: Der Coder-Container hält `/var/run/docker.sock`
-  schreibbar – bei Kompromittierung eines Workspaces ist der Host
-  kompromittierbar. Abfengerung: [templates/allowlist.md](templates/allowlist.md)
+  schreibbar, cAdvisor ihn lesend (nur für Container-Namen; kein Port,
+  nur im Compose-Netz erreichbar) – bei Kompromittierung eines Workspaces
+  ist der Host kompromittierbar. Abfengerung: [templates/allowlist.md](templates/allowlist.md)
   (Dauerregel, keine zweite VM – entschieden).
 - **SSH**: Port 22 laut Netzvorgabe nur aus dem Schulnetz; Passwort-Login
   bleibt bewusst an, Root nur per Schlüssel. ufw `allow` ohne `limit`

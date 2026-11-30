@@ -167,14 +167,16 @@ fi
 # Coder v2.38.11, Caddy 2.11 (Patch 2.11.9, Minor-Pin bleibt), Prometheus
 # v3.16.0, Grafana 13.3.2 (Major 13 am 2026-11-20 bewusst freigegeben;
 # Downgrade wäre Manuellearbeit - siehe Abschnitt "Downgrade-Schutz"),
-# node-exporter v1.13.1. Postgres 19 ist inzwischen stabil, bleibt aber
-# bewusst 18-alpine: ein Major-Wechsel ist Dump/Restore im Wartungsfenster
-# (RESTORE.md), kein Pin-Tausch.
+# node-exporter v1.13.1, cadvisor v0.61.1 (2026-11-30 aufgenommen, damit
+# CPU-Drosselung und Speicher je Workspace in Grafana landen). Postgres 19
+# ist inzwischen stabil, bleibt aber bewusst 18-alpine: ein Major-Wechsel ist
+# Dump/Restore im Wartungsfenster (RESTORE.md), kein Pin-Tausch.
 : "${CODER_VERSION:=v2.38.11}"             # https://github.com/coder/coder/releases prüfen
 : "${CADDY_VERSION:=2.11}"                # https://hub.docker.com/_/caddy/tags
 : "${PROMETHEUS_VERSION:=v3.16.0}"        # https://github.com/prometheus/prometheus/releases
 : "${GRAFANA_VERSION:=13.3.2}"            # https://github.com/grafana/grafana/releases
 : "${NODE_EXPORTER_VERSION:=v1.13.1}"     # https://github.com/prometheus/node_exporter/releases
+: "${CADVISOR_VERSION:=v0.61.1}"          # https://github.com/google/cadvisor/releases (Image: ghcr.io/google/cadvisor)
 # Admin-Adressen, die fail2ban nie sperren darf – NUR echte Admin-Plätze hier
 # eintragen, ausdrücklich NICHT die geteilte Schul-NAT: Rateversuche aus
 # dem Schulnetz sollen nach 5 Fehlversuchen sperren. Bewusst akzeptiert:
@@ -771,6 +773,31 @@ ${OIDC_COMPOSE_BLOCK}
     ports:
       - "127.0.0.1:9100:9100"
 
+  cadvisor:
+    image: ghcr.io/google/cadvisor:${CADVISOR_VERSION}
+    container_name: coder-cadvisor
+    restart: unless-stopped
+
+    # Container-Metriken (CPU, Speicher, CFS-Drosselung) fuer die Panels
+    # "je Workspace". Ohne veroeffentlichten Port: erreichbar nur im
+    # Compose-Netz, also fuer Prometheus - nicht aus dem Schulnetz und
+    # nicht aus Workspace-Containern (die haengen an der Default-Bridge).
+    # /var/run enthaelt den Docker-Socket; cAdvisor liest ihn nur (Namen,
+    # Labels). Der Socket bleibt damit ein Lesezugriff mit Root-Reichweite:
+    # deshalb kein Port und keine Weitergabe an Workspaces.
+    # Getestet auf cgroup v2 (Debian 13, Docker 29): liefert
+    # container_cpu_cfs_throttled_periods_total und
+    # container_memory_working_set_bytes je Container.
+    volumes:
+      - /sys:/sys:ro
+      - /var/run:/var/run:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    command:
+      # Nur Docker-Container, nicht der Host-Baum: weniger Serien, und die
+      # Panels filtern ohnehin auf container_*.
+      - --docker_only=true
+      - --housekeeping_interval=10s
+
   grafana:
     image: grafana/grafana:${GRAFANA_VERSION}
     container_name: coder-grafana
@@ -1011,6 +1038,10 @@ scrape_configs:
   - job_name: 'node'
     static_configs:
       - targets: ['node-exporter:9100']
+  # Container-Metriken (CPU, Speicher, Drosselung) fuer die Panels je Workspace.
+  - job_name: 'cadvisor'
+    static_configs:
+      - targets: ['cadvisor:8080']
 EOF
 
 # C3: Datasource für Grafana provisioning statt manuelle UI-Konfigurations-
@@ -1240,6 +1271,67 @@ write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 
       },
       "targets": [
         { "refId": "A", "expr": "time() - node_boot_time_seconds", "legendFormat": "seit Boot" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "CPU-Drosselung je Workspace",
+      "description": "Anteil der 100-ms-Perioden, in denen ein Workspace sein CPU-Limit aufgebraucht hatte. Hohe Werte erklaeren traege Kernel-Starts, obwohl die Server-CPU niedrig aussieht.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 40 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "percent", "min": 0, "max": 100,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "100 * rate(container_cpu_cfs_throttled_periods_total{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}[5m]) / rate(container_cpu_cfs_periods_total{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}[5m])", "legendFormat": "{{name}}" }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Arbeitsspeicher je Workspace",
+      "description": "Working Set der Workspace-Container und das konfigurierte Limit (4 GB). Zeigt, ob ein Workspace wirklich an sein Limit stoesst.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 40 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "bytes", "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "container_memory_working_set_bytes{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}", "legendFormat": "{{name}}" },
+        { "refId": "B", "expr": "container_spec_memory_limit_bytes{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}", "legendFormat": "Limit {{name}}" }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "CPU je Workspace",
+      "description": "Verbrauchte CPU-Kerne je Workspace. Das Limit sind 2 Kerne; 1.0 heisst ein voll ausgelasteter Kern.",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 48 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "min": 0, "max": 2, "decimals": 2,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "rate(container_cpu_usage_seconds_total{job=\"cadvisor\", cpu=\"total\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}[5m])", "legendFormat": "{{name}}" }
       ]
     }
   ]
@@ -1986,6 +2078,7 @@ check_container_running "coder" "Coder-Container"
 check_container_running "coder-caddy" "Caddy-Container"
 check_container_running "coder-prometheus" "Prometheus-Container"
 check_container_running "coder-node-exporter" "Node-Exporter-Container"
+check_container_running "coder-cadvisor" "cAdvisor-Container"
 check_container_running "coder-grafana" "Grafana-Container"
 
 # F-007/P-012: "Container läuft" beweist keinen Socket-Zugriff. Host-seitige

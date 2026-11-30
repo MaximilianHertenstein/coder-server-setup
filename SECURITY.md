@@ -239,7 +239,7 @@ sudo iptables-save | grep -i docker | head      # Docker-eigene Regeln sichtbar 
   `http://127.0.0.1:9090/alerts`, und der tägliche BackupStale-Check
   ([OPERATIONS.md](OPERATIONS.md) §5) fängt den kritischsten Fall als
   Mensch-Linie ab.
-- Image-Pinning: Coder/Prometheus/Grafana/node-exporter exakt, Caddy minor
+- Image-Pinning: Coder/Prometheus/Grafana/node-exporter/cAdvisor exakt, Caddy minor
   (`2.11`) und `postgres:18-alpine` mit beweglichen Tags; bit-genaue
   Digests nicht umgesetzt. Alte Images bleiben als Rollback-Basis (kein
   Auto-Prune).
@@ -274,6 +274,7 @@ serverseitige Komponente dieses Stacks, und die Egress-Sperre
 | PostgreSQL | kein Host-Port | nein, nur im Compose-Netz |
 | Prometheus | `127.0.0.1:9090` | nein |
 | node-exporter | `127.0.0.1:9100` | nein |
+| cAdvisor | kein Host-Port, nur im Compose-Netz | nein |
 | Grafana | `127.0.0.1:3001` | nein – nur per SSH-Tunnel (`ssh -L 3001:127.0.0.1:3001 …`, HTTP, Login Pflicht, kein TLS) |
 | sshd | `22/tcp` (Host) | ja, `ufw allow` + fail2ban |
 
@@ -289,6 +290,11 @@ Ausnahmen gibt es nicht.
   kontrolliert, kontrolliert den Host (root-äquivalent).
 - Die docker-GID wird bei jedem Lauf gegen den Host abgeglichen; der
   Abschlusscheck prüft, dass `GroupAdd` die aktuelle GID enthält.
+- `cAdvisor` liest denselben Socket (`/var/run:ro`) und hat damit
+  dieselbe Reichweite wie der Coder-Container, nur ohne veröffentlichten
+  Port. Er sammelt CPU-, Speicher- und Drosselungswerte je Container für
+  das Dashboard; `/sys` und `/var/lib/docker` sind lesend eingebunden,
+  der Host-Root bewusst **nicht**.
 - **Entscheidung D-Socket:** keine zweite VM – es bleibt beim
   schreibbaren Socket. Die Template-Allowlist ist deshalb **Dauerregel**,
   kein Provisorium: [templates/allowlist.md](templates/allowlist.md) –
