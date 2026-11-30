@@ -147,6 +147,11 @@ Prometheus alert-rule count.
 
 Pitfalls learned here:
 
+- Coder stores Terraform variable values per template and keeps them across
+  pushes; the stored value beats the default in `main.tf`. Changing a limit
+  leaves the workspace on the old one (2026-11-30: python at 1024 MB and sql
+  at 1536 MB despite 4096 in the file). Push with `--variable name=value` or
+  hardcode the value in the template. The templates now hardcode.
 - `grep -c` exits 1 at zero matches; append `|| true` in assertions.
 - When adding/removing test files or a `write_managed` target, update the
   counts quoted in README/docs in the same change.
