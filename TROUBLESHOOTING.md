@@ -256,6 +256,16 @@ Details stehen im `coder_templates`-README.
 | **Prüfung** | `uptime -s` gegen `docker inspect coder-caddy --format '{{.State.StartedAt}}'` und `docker inspect coder --format '{{.State.StartedAt}}'`. Liegen die Zeiten nah beieinander, war es die Bootzeit. Im Dashboard zeigt die Kachel „Uptime" den Rücksprung auf 0. |
 | **Abgrenzung** | Ist die Seite **nur im Schulnetz** tot und von außen erreichbar, fehlt die `RETURN`-Regel in `DOCKER-USER` ([B8](#b8-aus-dem-schulnetz-ping-und-ssh-gehen-port-80443-nicht-docker-user)). Prüfen: `sudo iptables -S DOCKER-USER`, `systemctl status coder-egress-firewall`. |
 
+### B12. Nach ein bis zwei Stunden: „Could not refresh expired OpenID Connect token"
+
+| | |
+|---|---|
+| **Symptom** | Statt der Workspace-App erscheint ein JSON: `{"message":"Could not refresh expired OpenID Connect token. Try re-authenticating to resolve this issue.","detail":"oauth2: \"invalid_grant\" \"Invalid refresh token\""}`. Nach erneuter Anmeldung über IServ läuft alles weiter. |
+| **Erwartete Ursache** | Coder kann das abgelaufene IServ-Token nicht erneuern. Die Discovery von IServ (`https://ghse.de/.well-known/openid-configuration`, geprüft 2026-12-01) führt kein `offline_access`; das Refresh-Token hängt damit an der IServ-Sitzung und läuft mit ihr ab. Es trifft alle Templates gleich, unabhängig vom Fach – welche Stunde es erwischt, hängt nur daran, wann die Sitzungen entstanden sind. |
+| **Prüfung** | `sudo docker logs coder --since 3h 2>&1 \| grep -i 'renew OIDC' \| tail -20` zeigt `failed to renew OIDC token`. Den Zeitpunkt mit dem Login des betroffenen Nutzers vergleichen. |
+| **Sichere Behebung** | Neu anmelden (Coder → „Mit IServ anmelden"). Kein Servereingriff, keine Daten betroffen. |
+| **Nicht tun** | `offline_access` in `CODER_OIDC_SCOPES` aufnehmen: IServ listet den Scope nicht, die Anmeldung würde mit `invalid_scope` abbrechen. Das Setup lehnt andere Scopes deshalb bewusst ab. |
+
 ---
 
 ## C. Stack und Container
