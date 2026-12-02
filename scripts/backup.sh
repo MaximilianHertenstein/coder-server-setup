@@ -20,7 +20,6 @@ umask 077
 # docker/gzip/date/flock/logger/df/stat gefunden werden.
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 BACKUP_DIR="/opt/coder/backups"
-TIMESTAMP=$(date +%Y-%m-%d_%H%M%S)
 mkdir -p "${BACKUP_DIR}"
 
 # Gemeinsamer Wartungs-Lock: ein eigenständiges Backup wartet ebenfalls auf
@@ -97,7 +96,15 @@ else
   echo "Warnung: /opt/coder/.env fehlt – keine .env-Kopie in ${BACKUP_DIR} angelegt." >&2
 fi
 
+TIMESTAMP=$(date +%Y-%m-%d_%H%M%S)
 FINAL="${BACKUP_DIR}/coder_${TIMESTAMP}.sql.gz"
+# Der Lock serialisiert eigene Läufe; auch innerhalb derselben Sekunde oder
+# nach einer rückwärts gestellten Uhr niemals eine vorhandene Sicherung ersetzen.
+COLLISION=0
+while [ -e "$FINAL" ]; do
+  COLLISION=$((COLLISION + 1))
+  FINAL="${BACKUP_DIR}/coder_${TIMESTAMP}_${COLLISION}.sql.gz"
+done
 TMP="${FINAL}.tmp.$$"
 # Räumt bei Abbruch (inkl. ENOSPC mitten im Stream) auf: nie partielle
 # Finaldatei (F-005). Gleiche Partition, daher atomares mv unten.

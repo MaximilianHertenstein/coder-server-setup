@@ -108,6 +108,33 @@ else
   fail "Reihenfolge Platz-Check/.env-Kopie: free=${L_FREE:-keine} copy=${L_COPY:-keine}"
 fi
 
+# Zwei Sicherungen in derselben Sekunde müssen beide erhalten bleiben.
+awk '/^TIMESTAMP=/{print;next} /^FINAL=/{f=1} f{print} f&&/^TMP=/{exit}' "${BACKUP}" > "${WORK}/name.sh"
+# Der Zeitstempel darf nicht vor dem Backup-Lock entstehen.
+L_STAMP=$(grep -n '^TIMESTAMP=' "${BACKUP}" | head -n1 | cut -d: -f1)
+L_LOCK=$(grep -nF 'flock -w 300 9' "${BACKUP}" | head -n1 | cut -d: -f1)
+if [ "$L_STAMP" -gt "$L_LOCK" ]; then
+  pass "Backup-Name wird erst nach Erwerb des Locks vergeben"
+else
+  fail "Backup-Zeitstempel entsteht vor dem Lock"
+fi
+mkdir "${WORK}/backups"
+if BACKUP_DIR="${WORK}/backups" bash -c '
+  set -euo pipefail
+  date() { echo 2026-01-01_010000; }
+  source "$1"
+  first=$FINAL
+  printf first > "$FINAL"
+  source "$1"
+  [ "$first" != "$FINAL" ]
+  printf second > "$FINAL"
+  [ "$(cat "$first")" = first ]
+' _ "${WORK}/name.sh"; then
+  pass "zwei Backups mit identischer Uhrzeit überschreiben einander nicht"
+else
+  fail "Backup-Dateinamen kollidieren bei identischer Uhrzeit"
+fi
+
 if [ "${FAIL}" -eq 0 ]; then
   echo "T-071b: ALLE PRUEFUNGEN BESTANDEN"
 else

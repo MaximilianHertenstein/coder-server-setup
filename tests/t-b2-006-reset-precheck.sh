@@ -235,6 +235,23 @@ else
   fail "TTY-Gate nicht vor dem Lock (tty=${L_TTY:-keine} lock=${L_LOCK:-keine})"
 fi
 
+# Fehler des Docker-Daemons dürfen nicht als leeres Inventar durchgehen.
+awk '/^FOREIGN_LIST=/{f=1} f&&/^echo "WARNUNG:/{exit} f{print}' "${WORK}/reset-coder.sh" > "${WORK}/inventory.sh"
+awk '/^while IFS= read -r VOL_NAME; do/{f=1} f{print} f&&/^done <<</{exit}' "${WORK}/reset-coder.sh" > "${WORK}/users.sh"
+for probe in inventory users; do
+  if bash -c '
+    set -euo pipefail
+    docker() { return 42; }
+    PROJECT=coder
+    VOLUMES_TO_DELETE=fixture-volume
+    source "$1"
+  ' _ "${WORK}/${probe}.sh" > /dev/null 2>&1; then
+    fail "${probe}: Docker-Abfragefehler wird übergangen"
+  else
+    pass "${probe}: Docker-Abfragefehler bricht vor destruktiven Schritten ab"
+  fi
+done
+
 if [ "${FAIL}" -eq 0 ]; then
   echo "T-B2-006: ALLE PRUEFUNGEN BESTANDEN"
 else

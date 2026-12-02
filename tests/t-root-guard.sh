@@ -61,6 +61,97 @@ else
     || pass "Abbruch vor Schritt 1"
 fi
 
+# Sicherheitsregressionen nur mit extrahiertem Code und Fakes.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+mkdir "$WORK/bin"
+cat > "$WORK/bin/apt-get" <<'FAKE'
+#!/bin/bash
+printf '%s\n' "$@" > "$APT_ARGS"
+FAKE
+chmod +x "$WORK/bin/apt-get"
+awk '/^apt_install\(\)/{f=1} f{print} f&&/^}/{exit}' "$SETUP" > "$WORK/apt.sh"
+if PATH="$WORK/bin:$PATH" APT_ARGS="$WORK/apt.args" bash -c '
+  retry3() { "$@"; }
+  source "$1"
+  apt_install --no-upgrade docker-ce containerd.io
+' _ "$WORK/apt.sh"; then
+  # Nicht nur den Helfer testen: auch der echte Docker-Aufruf muss sperren.
+  if grep -qE '^apt_install --no-upgrade docker-ce .*containerd.io' "$SETUP"; then
+    pass "Docker-Erstinstallation erlaubt, implizite Engine-Upgrades gesperrt"
+  else
+    fail "normaler Setup-Lauf kann Docker/containerd aktualisieren"
+  fi
+else
+  fail "APT-Helfer mit Fake fehlgeschlagen"
+fi
+
+awk '/^check_coder_downgrade\(\)/{f=1} f{print} f&&/^}/{exit}' "$SETUP" > "$WORK/version.sh"
+if [ -s "$WORK/version.sh" ]; then
+  printf 'CODER_VERSION=v2.38.11\n' > "$WORK/versions.env"
+  if VERSIONS_FILE="$WORK/versions.env" CODER_VERSION=v2.37.1 CODER_ALLOW_DOWNGRADE='' \
+      bash -c 'source "$1"; check_coder_downgrade' _ "$WORK/version.sh" > /dev/null 2>&1; then
+    fail "ältere Coder-Version wird akzeptiert"
+  else
+    pass "ältere Coder-Version wird abgelehnt"
+  fi
+  if VERSIONS_FILE="$WORK/versions.env" CODER_VERSION=v2.37.1 CODER_ALLOW_DOWNGRADE=yes \
+      bash -c 'source "$1"; check_coder_downgrade' _ "$WORK/version.sh" > /dev/null 2>&1; then
+    pass "bewusster Rollback bleibt ausdrücklich möglich"
+  else
+    fail "freigegebener Rollback wird abgelehnt"
+  fi
+  if VERSIONS_FILE="$WORK/versions.env" CODER_VERSION=v2.39.0 \
+      bash -c 'source "$1"; check_coder_downgrade' _ "$WORK/version.sh"; then
+    pass "Upgrade bleibt möglich"
+  else
+    fail "Upgrade wird abgelehnt"
+  fi
+else
+  fail "erneut aufrufbare Downgrade-Prüfung fehlt"
+fi
+if awk '/^export CODER_MAINTENANCE_LOCK_HELD=1/{f=1;next} f&&/^check_coder_downgrade$/{ok=1} f&&/^retry3 apt-get update/{exit} END{exit !ok}' "$SETUP"; then
+  pass "Versionsstand wird unter gehaltenem Wartungs-Lock erneut geprüft"
+else
+  fail "Downgrade-Prüfung unter dem Wartungs-Lock fehlt"
+fi
+
+# Compose kann Coder bereits gestartet haben, bevor ein anderer Dienst scheitert.
+awk '/^# A2: Compose\/Caddyfile\/Prometheus/{f=1} f&&/^# A2\/C4: Reload/{exit} f{print}' "$SETUP" > "$WORK/start.sh"
+printf 'CODER_VERSION=v2.37.1\n' > "$WORK/versions.env"
+VERSIONS_FILE="$WORK/versions.env" CODER_VERSION=v2.38.11 bash -c '
+  set -euo pipefail
+  install() { :; }
+  write_managed() { cat > "$1"; }
+  docker() { return 42; }
+  source "$1"
+' _ "$WORK/start.sh" > /dev/null 2>&1 && rc=0 || rc=$?
+if [ "$rc" -eq 42 ] && grep -qx 'CODER_VERSION=v2.38.11' "$WORK/versions.env"; then
+  pass "möglicherweise migrierende Version bleibt nach fehlgeschlagenem Compose-Start markiert"
+else
+  fail "fehlgeschlagener Compose-Start lässt alte Versionsmarkierung zurück"
+fi
+
+# Eine gestörte Inventur darf weder das Backup umgehen noch die Version markieren.
+awk '/^PG_VOLUME_NEW=true$/{f=1} f&&/^# A2\/C4: Reload/{exit} f{print}' "$SETUP" > "$WORK/start-with-inventory.sh"
+printf 'CODER_VERSION=v2.37.1\n' > "$WORK/versions.env"
+VERSIONS_FILE="$WORK/versions.env" CODER_VERSION=v2.38.11 bash -c '
+  set -euo pipefail
+  write_managed() { cat > "$1"; }
+  docker() {
+    if [ "$1 $2" = "volume ls" ]; then return 42; fi
+    printf "unerwarteter Docker-Aufruf\n"
+  }
+  source "$1"
+' _ "$WORK/start-with-inventory.sh" > "$WORK/inventory.out" 2>&1 && rc=0 || rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'DB-Volume nicht prüfbar' "$WORK/inventory.out" \
+    && ! grep -q 'unerwarteter Docker-Aufruf' "$WORK/inventory.out" \
+    && grep -qx 'CODER_VERSION=v2.37.1' "$WORK/versions.env"; then
+  pass "Inventurfehler stoppt den Lauf vor Versionsmarke und Compose"
+else
+  fail "Inventurfehler der Docker-Volumes wird als Erstlauf behandelt"
+fi
+
 if [ "${FAIL}" -eq 0 ]; then
   echo "T-ROOT-GUARD: ALLE PRUEFUNGEN BESTANDEN"
 else

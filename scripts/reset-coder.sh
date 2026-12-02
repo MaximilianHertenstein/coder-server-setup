@@ -69,7 +69,10 @@ export CODER_MAINTENANCE_LOCK_HELD=1
 # Compose-Projektname determinieren (F-004/P-016): Default = Verzeichnisname
 # (/opt/coder -> "coder"), aber per -p/Env überstimmbar – daher aus
 # "docker compose config" lesen, nie raten. Leer/Fehler = Abbruch.
-PROJECT=$(docker compose config | awk '/^name:/ {print $2; exit}' || true)
+PROJECT=$(docker compose config | awk '/^name:/ {print $2}') || {
+  echo "Fehler: Compose-Konfiguration nicht lesbar – Reset abgebrochen." >&2
+  exit 1
+}
 if [ -z "${PROJECT:-}" ]; then
   echo "Fehler: Compose-Projektname unklar (docker compose config liefert kein 'name:'). Abbruch, nichts wurde verändert." >&2
   exit 1
@@ -83,7 +86,10 @@ echo "'down' erfasst sie nicht; mit gelöschter DB liefen sie verwaist"
 echo "weiter (Namens-/Port-Konflikte beim Neuaufbau). Labels sind dabei"
 echo "egal: ALLE Nicht-Compose-Container sind ZUERST von Hand entfernen."
 FOREIGN_LIST="$(docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}' \
-  | awk -v p="${PROJECT}" -F'\t' '$3 != p {print "  fremd: " $1 " (" $2 ")"}' || true)"
+  | awk -v p="${PROJECT}" -F'\t' '$3 != p {print "  fremd: " $1 " (" $2 ")"}')" || {
+  echo "Fehler: Container-Inventar nicht lesbar – Reset abgebrochen, nichts gelöscht." >&2
+  exit 1
+}
 if [ -n "${FOREIGN_LIST}" ]; then
   printf '%s\n' "${FOREIGN_LIST}"
 fi
@@ -158,11 +164,15 @@ for VOL_LABEL in postgres_data grafana_data prometheus_data; do
     postgres_data|grafana_data|prometheus_data) ;;
     *) echo "Fehler: unerwartetes Volume-Label '${VOL_LABEL}' (Allowlist). Abbruch." >&2; exit 1 ;;
   esac
+  if ! VOLUME_LIST=$(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT}" --filter "label=com.docker.compose.volume=${VOL_LABEL}"); then
+    echo "Fehler: Volume-Inventar nicht lesbar – Reset abgebrochen, nichts gelöscht." >&2
+    exit 1
+  fi
   while IFS= read -r VOL_NAME; do
     [ -n "${VOL_NAME}" ] || continue
     echo "  gefunden: ${VOL_NAME} (${VOL_LABEL})"
     VOLUMES_TO_DELETE="${VOLUMES_TO_DELETE}${VOL_NAME}"$'\n'
-  done < <(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT}" --filter "label=com.docker.compose.volume=${VOL_LABEL}")
+  done <<< "$VOLUME_LIST"
 done
 
 if [ -z "${VOLUMES_TO_DELETE//[$'\n ']/}" ]; then
@@ -190,9 +200,13 @@ fi
 # Label käme nie an und auch Projekt-Container würden als Beleg zählen.
 while IFS= read -r VOL_NAME; do
   [ -n "${VOL_NAME}" ] || continue
-  if USERS=$(docker ps -a --filter "volume=${VOL_NAME}" \
+  if ! USERS=$(docker ps -a --filter "volume=${VOL_NAME}" \
       --format '{{.ID}} {{.Label "com.docker.compose.project"}}' 2>/dev/null \
-      | awk -v p="${PROJECT}" '$2 != p {print $1}') && [ -n "${USERS:-}" ]; then
+      | awk -v p="${PROJECT}" '$2 != p {print $1}'); then
+    echo "Fehler: Belegung von ${VOL_NAME} nicht prüfbar – Abbruch VOR 'docker compose down'." >&2
+    exit 1
+  fi
+  if [ -n "${USERS:-}" ]; then
     echo "Fehler: Volume ${VOL_NAME} wird noch von Container(n) benutzt: $(echo "${USERS}" | tr '\n' ' ')" >&2
     echo "Abbruch VOR 'docker compose down' – nichts angefasst: alle Container laufen weiter, Volumes und .env sind unverändert (fremde Container erst aufräumen, dann Reset erneut)." >&2
     exit 1

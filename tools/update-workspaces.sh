@@ -11,7 +11,7 @@
 # Aufruf:
 #   ./tools/update-workspaces.sh --template sql            # nur anzeigen
 #   ./tools/update-workspaces.sh --template sql --apply    # ausführen
-#   ./tools/update-workspaces.sh --template sql --workspace muqadas --apply
+#   ./tools/update-workspaces.sh --template sql --workspace <id> --apply
 #
 # Standard ist der Trockenlauf. Ohne --apply ändert das Skript nichts.
 set -euo pipefail
@@ -22,6 +22,7 @@ WORKSPACE=""
 APPLY=0
 FROM_JSON=""
 LIMIT=0
+TIMEOUT=600
 
 die() {
   printf 'Fehler: %s\n' "$*" >&2
@@ -38,9 +39,10 @@ Aufruf:
 
 Optionen:
   --template <name>   Template, dessen Workspaces aktualisiert werden
-  --workspace <name>  Nur diesen Workspace (für einen Probelauf)
+  --workspace <id/name> Nur diesen Workspace (mehrdeutige Namen werden abgelehnt)
   --apply             Wirklich Builds auslösen (Standard: Trockenlauf)
   --limit <n>         Höchstens n Workspaces bearbeiten
+  --timeout <sek>     Wartezeit je Build (Standard: 600, danach kein weiterer Build)
   --from-json <dir>   Kein Netzzugriff: liest workspaces.json und templates.json
   -h, --help          Diese Hilfe
 
@@ -51,10 +53,15 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --template|--workspace|--limit|--timeout|--from-json)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "Option $1 braucht einen Wert" ;;
+  esac
+  case "$1" in
     --template) TEMPLATE="${2:-}"; shift 2 ;;
     --workspace) WORKSPACE="${2:-}"; shift 2 ;;
     --apply) APPLY=1; shift ;;
     --limit) LIMIT="${2:-}"; shift 2 ;;
+    --timeout) TIMEOUT="${2:-}"; shift 2 ;;
     --from-json) FROM_JSON="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unbekannte Option: $1 (--help)" ;;
@@ -63,6 +70,11 @@ done
 
 [ -n "$TEMPLATE" ] || die "--template fehlt"
 [[ "$LIMIT" =~ ^[0-9]+$ ]] || die "--limit erwartet eine Zahl"
+[[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] && [ "$TIMEOUT" -le 3600 ] || die "--timeout erwartet 1–3600 Sekunden"
+command -v jq >/dev/null || die "jq nicht gefunden"
+if [ -n "$FROM_JSON" ] && [ "$APPLY" -eq 1 ]; then
+  die "--from-json ist offline; --apply ist dabei nicht erlaubt"
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -93,14 +105,18 @@ else
     || die "coder templates list fehlgeschlagen (Login?)"
 fi
 
-ACTIVE="$(jq -r --arg n "$TEMPLATE" '.[] | select(.Template.name == $n) | .Template.active_version_id' "$WORK/templates.json")"
-[ -n "$ACTIVE" ] || die "Template '$TEMPLATE' nicht gefunden"
+ACTIVE="$(jq -er --arg n "$TEMPLATE" '[.[] | select(.Template.name == $n)] | if length == 1 then .[0].Template.active_version_id // empty else empty end' "$WORK/templates.json")" \
+  || die "Template '$TEMPLATE' oder aktive Version nicht eindeutig gefunden"
+if [ -n "$WORKSPACE" ]; then
+  matches=$(jq --arg t "$TEMPLATE" --arg w "$WORKSPACE" '[.[] | select(.template_name == $t and (.name == $w or .id == $w))] | length' "$WORK/workspaces.json")
+  [ "$matches" -eq 1 ] || die "--workspace muss genau einen Workspace treffen; bei gleichen Namen die vollständige Workspace-ID verwenden"
+fi
 
 # Auswahl: richtiges Template, optional ein Name, veraltet, gestoppt.
 jq -r --arg n "$TEMPLATE" --arg a "$ACTIVE" --arg w "$WORKSPACE" '
   .[]
   | select(.template_name == $n)
-  | select($w == "" or .name == $w)
+  | select($w == "" or .name == $w or .id == $w)
   | select(.latest_build.template_version_id != $a)
   | [.name, .id, .latest_build.status, .latest_build.template_version_id[0:8], $a[0:8]]
   | @tsv
@@ -136,31 +152,57 @@ if [ -z "$TOKEN" ]; then
   [ -r "$cfg/session" ] || die "kein Token (CODER_SESSION_TOKEN oder coder login)"
   TOKEN="$(cat "$cfg/session")"
 fi
+printf 'header = "Coder-Session-Token: %s"\n' "$TOKEN" > "$WORK/curl.cfg"
+unset TOKEN
 api() {
-  curl -fsS --max-time 30 -H "Coder-Session-Token: ${TOKEN}" -H 'Content-Type: application/json' "$@"
+  curl -fsS --max-time 30 -K "$WORK/curl.cfg" -H 'Content-Type: application/json' "$@"
 }
 
 COUNT=0
 FAILED=0
+SKIPPED=0
 while IFS=$'\t' read -r name id status oldv newv; do
   [ "$status" = "stopped" ] || continue
   if [ "$LIMIT" -gt 0 ] && [ "$COUNT" -ge "$LIMIT" ]; then
     echo "Limit von $LIMIT erreicht, Rest bleibt offen."
     break
   fi
+  # Die Liste kann inzwischen Minuten alt sein. Derselbe aktuelle Snapshot
+  # enthält den Workspace-Status und die aktive Template-Version.
+  if ! current=$(api "${CODER_URL}/api/v2/workspaces/${id}"); then
+    die "Status von Workspace ${id} nicht prüfbar; kein weiterer Build ausgelöst"
+  fi
+  if ! active_now=$(jq -er '.template_active_version_id // empty' <<< "$current"); then
+    die "aktive Template-Version nicht prüfbar; kein weiterer Build ausgelöst"
+  fi
+  [ "$active_now" = "$ACTIVE" ] \
+    || die "aktive Template-Version inzwischen geändert; Vorschau neu ausführen, kein weiterer Build ausgelöst"
+  if ! jq -e --arg active "$ACTIVE" '.latest_build.status == "stopped" and .latest_build.template_version_id != $active' <<< "$current" > /dev/null; then
+    printf 'übersprungen: %s (Status/Version inzwischen geändert)\n' "$name"
+    SKIPPED=$((SKIPPED + 1))
+    continue
+  fi
   COUNT=$((COUNT + 1))
   printf 'aktualisiere %s (%s → %s) … ' "$name" "$oldv" "$newv"
-  build="$(api -X POST -d "{\"transition\":\"stop\",\"template_version_id\":\"$ACTIVE\"}" \
-    "${CODER_URL}/api/v2/workspaces/${id}/builds" | jq -r '.id // empty')"
-  if [ -z "$build" ]; then
-    echo "FEHLER (kein Build angelegt)"; FAILED=$((FAILED + 1)); continue
+  if ! build="$(api -X POST -d "{\"transition\":\"stop\",\"template_version_id\":\"$ACTIVE\"}" \
+    "${CODER_URL}/api/v2/workspaces/${id}/builds" | jq -er '.id // empty')"; then
+    echo "Auftrag nicht bestätigt; für Workspace ${id} kann dennoch ein Build laufen. Keine weiteren Builds ausgelöst." >&2
+    exit 75
   fi
   bstatus=""
-  for _ in $(seq 1 150); do
-    bstatus="$(api "${CODER_URL}/api/v2/workspacebuilds/${build}" | jq -r '.job.status // empty')"
+  deadline=$((SECONDS + TIMEOUT))
+  while true; do
+    if ! bstatus="$(api "${CODER_URL}/api/v2/workspacebuilds/${build}" | jq -er '.job.status // empty')"; then
+      echo "Status unbekannt; Build ${build} kann weiterlaufen. Keine weiteren Builds ausgelöst." >&2
+      exit 75
+    fi
     case "$bstatus" in
       succeeded|failed|canceled) break ;;
     esac
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "Zeitlimit: Build ${build} läuft weiter ($bstatus). Keine weiteren Builds ausgelöst." >&2
+      exit 75
+    fi
     sleep 2
   done
   if [ "$bstatus" = "succeeded" ]; then
@@ -170,5 +212,5 @@ while IFS=$'\t' read -r name id status oldv newv; do
   fi
 done < "$WORK/outdated.tsv"
 
-printf 'Fertig: %d aktualisiert, %d Fehler.\n' "$((COUNT - FAILED))" "$FAILED"
+printf 'Fertig: %d aktualisiert, %d übersprungen, %d Fehler.\n' "$((COUNT - FAILED))" "$SKIPPED" "$FAILED"
 [ "$FAILED" -eq 0 ]

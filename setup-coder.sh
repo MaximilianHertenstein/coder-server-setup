@@ -197,19 +197,21 @@ fi
 # CODER_ALLOW_DOWNGRADE=yes gesetzt ist (bewusster Rollback, siehe
 # RESTORE.md). Eine Änderung NACH oben (Upgrade) bleibt ohne Rückfrage.
 VERSIONS_FILE="/opt/coder/versions.env"
-# OIDC: Quelle bleibt unangetastet; die Laufzeitdatei wird bei aktivem OIDC
-# aus den geprüften Werten erzeugt (0600, nur der coder-Service liest sie).
+# OIDC: Quelle bleibt unangetastet und wird direkt als env_file eingebunden.
 OIDC_ENV_FILE="/opt/coder/oidc.env"
-VERSION_VARS="CODER_VERSION"
-VERSIONS_PREV="$(cat "${VERSIONS_FILE}" 2>/dev/null || true)"
-for _vv in ${VERSION_VARS}; do
-  _vnew="${!_vv:-}"
-  _vprev="$(printf '%s\n' "${VERSIONS_PREV}" | awk -F= -v k="${_vv}" '$1 == k {print substr($0, index($0, "=") + 1); exit}')"
-  _vprev_sort="${_vprev#v}"
-  _vnew_sort="${_vnew#v}"
-  if [ -n "${_vprev_sort}" ] && [ -n "${_vnew_sort}" ] && [ "${_vprev_sort}" != "${_vnew_sort}" ] \
-    && [ "$(printf '%s\n%s\n' "${_vprev_sort}" "${_vnew_sort}" | sort -V | head -n 1)" = "${_vnew_sort}" ]; then
-    echo "Fehler: Downgrade erkannt – ${_vv} würde von ${_vprev} auf ${_vnew} zurückgesetzt." >&2
+check_coder_downgrade() {
+  local previous previous_sort requested_sort
+  if [ -e "$VERSIONS_FILE" ]; then
+    previous=$(cat "$VERSIONS_FILE") || return 1
+  else
+    previous=""
+  fi
+  previous=$(awk -F= '$1 == "CODER_VERSION" {print $2; exit}' <<< "$previous")
+  previous_sort=${previous#v}
+  requested_sort=${CODER_VERSION#v}
+  if [ -n "$previous_sort" ] && [ "$previous_sort" != "$requested_sort" ] \
+    && [ "$(printf '%s\n%s\n' "$previous_sort" "$requested_sort" | sort -V | head -n 1)" = "$requested_sort" ]; then
+    echo "Fehler: Downgrade erkannt – CODER_VERSION würde von ${previous} auf ${CODER_VERSION} zurückgesetzt." >&2
     echo "Ein Downgrade kann bei Coder eine bereits ausgeführte DB-Schema-Migration" >&2
     echo "nicht rückgängig machen und die Installation unbrauchbar machen." >&2
     if [ "${CODER_ALLOW_DOWNGRADE:-}" = "yes" ]; then
@@ -218,14 +220,13 @@ for _vv in ${VERSION_VARS}; do
       echo "Abbruch, nichts wurde verändert. Bewusstes Downgrade (mit verifiziertem" >&2
       echo "Dump, siehe RESTORE.md):" >&2
       echo "  sudo env CODER_ALLOW_DOWNGRADE=yes CODER_VERSION=... ./setup-coder.sh" >&2
-      exit 1
+      return 1
     fi
   fi
-done
-# Persistierung steht NICHT hier (A1/A7): /opt/coder gibt es an dieser Stelle
-# noch nicht (Ordner kommt erst nach allen Preflights), und eine Version darf
-# erst eingetragen werden, wenn sie wirklich läuft. Siehe direkt nach
-# "docker compose up -d".
+}
+check_coder_downgrade
+# Nach Lock-Erwerb erneut prüfen; die konservative Markierung wird erst nach
+# dem Pre-Upgrade-Backup, unmittelbar VOR dem möglichen Coder-Start geschrieben.
 
 # ---- Hilfsfunktionen für die Zusammenfassung ab Schritt 4 -----------------
 declare -a SUMMARY=()
@@ -382,6 +383,7 @@ if ! flock -w 300 8; then
   exit 75
 fi
 export CODER_MAINTENANCE_LOCK_HELD=1
+check_coder_downgrade
 
 echo "############################################################"
 echo "# [1/7] Docker Engine installieren"
@@ -444,7 +446,8 @@ echo \
   ${VERSION_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
 
 retry3 apt-get update
-apt_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+# Engine-Upgrades sind eine eigene, manuelle Wartungsaktion (OPERATIONS §7).
+apt_install --no-upgrade docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
 # C2: Loggrößen begrenzen. Ohne Limit wächst das json-file-Logging der
 # Standard-Installation bis die Root-Partition voll ist (Plattenkiller Nr. 1);
@@ -1395,9 +1398,10 @@ fi
 # nur dann läuft beim "up -d" eine DB-Migration; bei unveränderter Version
 # deckt der tägliche Cron-Lauf die Sicherung ab. Der Wartungs-Lock hängt
 # schon an diesem Prozess (CODER_MAINTENANCE_LOCK_HELD=1), backup.sh
-# erwirbt keinen zweiten. Fehlschlag bricht vor "up -d" ab, nichts ist
-# verändert. Gestopptes Postgres wird vor dem Dump gestartet (gepinntes
-# Major-Image, vorhandenes Volume – keine Coder-Migration, der läuft erst
+# erwirbt keinen zweiten. Fehler in der Inventur oder im Backup stoppen
+# vor Versionsmarkierung und Stack-Start. Gestopptes Postgres wird vor dem
+# Dump gestartet (gepinntes Major-Image, vorhandenes Volume – keine
+# Coder-Migration, der läuft erst
 # mit dem Coder-Container in Schritt 3).
 # Projekt-Label (name: coder, steht in der Compose-Datei): ohne das würde
 # auch das postgres_data eines FREMDEN Compose-Projekts diesen Pfad auslösen.
@@ -1406,7 +1410,13 @@ fi
 # dann ist der Backup-Testlauf weiter unten Pflicht (B21), auch wenn Reste
 # früherer Dumps noch herumliegen (z. B. nach manuellem Volume-Löschen).
 PG_VOLUME_NEW=true
-if [ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=coder" --filter "label=com.docker.compose.volume=postgres_data" 2>/dev/null | head -n1)" ]; then
+if ! _pg_volumes=$(docker volume ls -q \
+    --filter "label=com.docker.compose.project=coder" \
+    --filter "label=com.docker.compose.volume=postgres_data" 2>/dev/null); then
+  echo "FEHLER: DB-Volume nicht prüfbar – Docker-Inventur fehlgeschlagen, kein Stack-Start." >&2
+  exit 1
+fi
+if [ -n "${_pg_volumes}" ]; then
   PG_VOLUME_NEW=false
   if [ ! -x /opt/coder/backup.sh ]; then
     echo "FEHLER: DB-Volume vorhanden, aber /opt/coder/backup.sh fehlt – inkonsistente Installation, kein Upgrade ohne Backup-Möglichkeit." >&2
@@ -1449,24 +1459,15 @@ fi
 # sie die Live-Platte erreicht haben – hier wird nur noch gestartet.
 # OIDC: Der Inhalt von oidc.env gehört zum Service-Hash; eine Secret-Rotation
 # recreate't den coder-Container hier automatisch.
-docker compose up -d
-
-# Die wirksam
-# gewesene Version wird bewusst SOFORT nach "up -d" persistiert, nicht erst
-# nach den Health-Checks. Grund: die DB-Migration läuft beim Start der neuen
-# Coder-Version, nicht erst bei "gesund" – würde erst nach Healthcheck
-# geschrieben, bliebe nach einem Crash die ALTE Version eingetragen, obwohl
-# die DB schon migriert ist, und der Downgrade-Schutz ließe genau den
-# gefährlichen Rollback zu. "wirksam" heißt hier "kann migriert haben",
-# nicht "ist gesund" – Gesundheit meldet Schritt 7. "install -d" sichert
-# den Pfad, falls dieser Block je früher stünde (A1: cat legt keine
-# Verzeichnisse an).
-install -d -m 0755 /opt/coder
+# Compose kann Coder bereits starten und danach an einem anderen Dienst
+# scheitern. Deshalb VOR dem Aufruf konservativ markieren: selbst bei Abbruch
+# ist ein stiller Schema-Downgrade gesperrt. Kein Gesundheitsnachweis.
 write_managed "${VERSIONS_FILE}" 644 - <<VERSIONSEOF
-# Von setup-coder.sh erzeugt – wirksam gewesene Version des letzten Laufs.
+# Von setup-coder.sh erzeugt – Version, die bereits gestartet worden sein kann.
 # Kein Geheimnis, daher 644 (unten ohne sudo lesbar).
 CODER_VERSION=${CODER_VERSION}
 VERSIONSEOF
+docker compose up -d
 
 # A2/C4: Reload bei JEDEM Lauf, solange Caddy lief – die Datei ist beim
 # Schreiben bereits validiert (write_managed + validate_caddyfile), ein

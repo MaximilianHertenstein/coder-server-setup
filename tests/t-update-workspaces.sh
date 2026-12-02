@@ -1,6 +1,6 @@
 #!/bin/bash
 # update-workspaces.sh: Auswahl der veralteten, gestoppten Workspaces.
-# Läuft ohne Server über --from-json; der Schreibpfad wird nicht berührt.
+# Läuft mit Offline-Fixtures und gefälschter CLI/API, ohne Server.
 set -euo pipefail
 
 FAIL=0
@@ -91,12 +91,113 @@ else
   pass "unbekanntes Template wird abgelehnt"
 fi
 
-# Schreibpfad ohne Token: muss abbrechen, ohne das Netz zu berühren.
-if CODER_CONFIG_DIR="${WORK}/kein-login" CODER_SESSION_TOKEN="" \
-  bash "${TOOL}" --from-json "${WORK}/fixture" --template sql --apply > /dev/null 2>&1; then
-  fail "--apply ohne Token läuft weiter"
+if bash "${TOOL}" --from-json "${WORK}/fixture" --template sql --apply > "$WORK/offline-apply.out" 2>&1 \
+    || ! grep -q 'offline; --apply ist dabei nicht erlaubt' "$WORK/offline-apply.out"; then
+  fail "--from-json akzeptiert --apply"
 else
-  pass "--apply ohne Token bricht ab"
+  pass "--from-json lehnt --apply ab"
+fi
+
+# Namen sind nur pro Besitzer eindeutig: eine Einzelprobe darf nicht zwei
+# gleichnamige Arbeitsplätze verschiedener Besitzer auswählen.
+mkdir "$WORK/ambiguous"
+cp "$WORK/fixture/templates.json" "$WORK/ambiguous/templates.json"
+jq '.[0:2] | .[1].name = .[0].name' "$WORK/fixture/workspaces.json" > "$WORK/ambiguous/workspaces.json"
+if bash "$TOOL" --from-json "$WORK/ambiguous" --template sql --workspace alt-1 > /dev/null 2>&1; then
+  fail "mehrdeutiger Workspace-Name wird als Einzelprobe akzeptiert"
+else
+  pass "mehrdeutiger Workspace-Name wird abgelehnt"
+fi
+
+# Echter Schreibpfad mit Fake-CLI/API, niemals Netz oder echter Login.
+mkdir "$WORK/bin"
+cat > "$WORK/bin/coder" <<'FAKE'
+#!/bin/bash
+case "$1" in
+  list) cat "$FIXTURE/workspaces.json" ;;
+  templates) cat "$FIXTURE/templates.json" ;;
+  *) exit 99 ;;
+esac
+FAKE
+cat > "$WORK/bin/curl" <<'FAKE'
+#!/bin/bash
+url=${!#}
+printf '%s\n' "$*" >> "$CALLS"
+case "$url" in
+  */workspacebuilds/*)
+    if [ "$SCENARIO" = timeout ]; then
+      echo '{"job":{"status":"running"}}'
+    else
+      echo '{"job":{"status":"succeeded"}}'
+    fi ;;
+  */builds)
+    if [ "$SCENARIO" = conflict ]; then exit 22; fi
+    echo '{"id":"bbbbbbbb-1111-2222-3333-444444444444"}' ;;
+  */workspaces/*)
+    active_now=$ACTIVE
+    status=stopped
+    installed=22222222-2222-2222-2222-222222222222
+    case "$SCENARIO" in
+      read-error) exit 22 ;;
+      started) status=running ;;
+      current) installed=$ACTIVE ;;
+      template-changed) active_now=dddddddd-1111-2222-3333-444444444444 ;;
+    esac
+    printf '{"template_active_version_id":"%s","latest_build":{"status":"%s","template_version_id":"%s"}}\n' \
+      "$active_now" "$status" "$installed" ;;
+  *) exit 99 ;;
+esac
+FAKE
+chmod +x "$WORK/bin/"*
+: > "$WORK/calls"
+if PATH="$WORK/bin:$PATH" FIXTURE="$WORK/fixture" CALLS="$WORK/calls" \
+    CODER_URL=https://example.invalid CODER_CONFIG_DIR="$WORK/no-login" CODER_SESSION_TOKEN="" \
+    bash "$TOOL" --template sql --apply > "$WORK/no-token.out" 2>&1 \
+    || [ -s "$WORK/calls" ] || ! grep -q 'kein Token' "$WORK/no-token.out"; then
+  fail "Schreibpfad ohne Token bricht nicht vor dem API-Aufruf ab"
+else
+  pass "Schreibpfad ohne Token bricht vor dem API-Aufruf ab"
+fi
+for scenario in normal started current read-error template-changed conflict timeout; do
+  : > "$WORK/calls"
+  PATH="$WORK/bin:$PATH" FIXTURE="$WORK/fixture" ACTIVE="$ACTIVE" \
+    CALLS="$WORK/calls" SCENARIO="$scenario" CODER_URL=https://example.invalid \
+    CODER_CONFIG_DIR="$WORK/no-login" CODER_SESSION_TOKEN=synthetic-token \
+    bash "$TOOL" --template sql --workspace alt-1 --apply --timeout 1 \
+      > "$WORK/$scenario.out" 2>&1 && rc=0 || rc=$?
+  posts=$(grep -c '\-X POST' "$WORK/calls" || true)
+  case "$scenario" in
+    normal) [ "$rc" -eq 0 ] && [ "$posts" -eq 1 ] \
+      && pass "Schreibpfad aktualisiert genau einen gestoppten Workspace" \
+      || fail "Schreibpfad mit Fakes scheitert" ;;
+    started|current) [ "$rc" -eq 0 ] && [ "$posts" -eq 0 ] \
+      && pass "$scenario: zwischenzeitlich geänderten Workspace ohne Stop übersprungen" \
+      || fail "$scenario: veralteter Snapshot wird weiter verwendet" ;;
+    template-changed) [ "$rc" -eq 1 ] && [ "$posts" -eq 0 ] \
+      && grep -q 'aktive Template-Version inzwischen geändert' "$WORK/$scenario.out" \
+      && pass "wechselnde aktive Template-Version stoppt die Migration vor einem Build" \
+      || fail "veraltete Template-Version wird weiterhin angewendet" ;;
+    read-error|conflict) [ "$rc" -ne 0 ] \
+      && pass "$scenario: API-Fehler wird gemeldet" \
+      || fail "$scenario: API-Fehler bleibt unbemerkt" ;;
+    timeout) [ "$rc" -eq 75 ] && grep -q 'läuft weiter' "$WORK/$scenario.out" \
+      && pass "Timeout meldet offenen Build statt falschem Fehlschlag" \
+      || fail "Timeout-Bericht fehlt oder ist falsch" ;;
+  esac
+done
+
+# Eine verlorene POST-Antwort beweist nicht, dass der Server keinen Build
+# angelegt hat. Nicht den nächsten Workspace bearbeiten oder blind neu posten.
+: > "$WORK/calls"
+PATH="$WORK/bin:$PATH" FIXTURE="$WORK/fixture" ACTIVE="$ACTIVE" \
+  CALLS="$WORK/calls" SCENARIO=conflict CODER_URL=https://example.invalid \
+  CODER_CONFIG_DIR="$WORK/no-login" CODER_SESSION_TOKEN=synthetic-token \
+  bash "$TOOL" --template sql --apply --timeout 1 > "$WORK/unknown-post.out" 2>&1 && rc=0 || rc=$?
+posts=$(grep -c '\-X POST' "$WORK/calls" || true)
+if [ "$rc" -eq 75 ] && [ "$posts" -eq 1 ] && grep -q 'nicht bestätigt' "$WORK/unknown-post.out"; then
+  pass "unbestätigter Build-Auftrag stoppt den Batch statt einen Fehlschlag zu behaupten"
+else
+  fail "unbestätigter Build-Auftrag wird als sicher fehlgeschlagen behandelt"
 fi
 
 exit "${FAIL}"

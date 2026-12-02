@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # diagnose.sh – liest Workspaces und Provisioner-Jobs und gibt sie
-# anonymisiert aus: Workspace- und Besitzer-IDs statt Namen, keine
-# E-Mail-Adressen, keine Home-Verzeichnisse.
+# ohne Namen aus: Workspace-IDs und feste Fehlerklassen statt freier Fehlertexte.
 #
 # Zweck: Der Betreiber führt das Skript mit seinem Login aus und kann die
-# Ausgabe weitergeben, ohne personenbezogene Daten aus Coder zu teilen.
+# Ausgabe ohne Namen oder freie Fehlertexte weitergeben; IDs bleiben zuordenbar.
 #
 # Aufruf:
 #   coder login https://coder.ghse-unterricht.de
@@ -26,7 +25,7 @@ die() {
 
 usage() {
   cat <<'EOF'
-Liest Workspaces und Provisioner-Jobs und gibt sie anonymisiert aus.
+Liest Workspaces und Provisioner-Jobs ohne Namen oder freie Fehlertexte.
 
 Aufruf:
   diagnose.sh [--since 24h] [--limit 200]
@@ -82,9 +81,9 @@ else
   [ -n "${CODER_URL:-}" ] || die "CODER_URL ist nicht gesetzt"
   export CODER_URL
 
-  coder list --all -o json > "$WORK/workspaces.json" \
+  coder list --all -o json > "$WORK/workspaces.json" 2>/dev/null \
     || die "coder list fehlgeschlagen (Login?)"
-  coder provisioner jobs list -o json -l "$LIMIT" > "$WORK/jobs.json" \
+  coder provisioner jobs list -o json -l "$LIMIT" > "$WORK/jobs.json" 2>/dev/null \
     || die "coder provisioner jobs list fehlgeschlagen (Rechte? Login?)"
 fi
 
@@ -106,37 +105,44 @@ if [ -z "$FROM_JSON" ]; then
   [ -n "${VERSION:-}" ] || VERSION="unbekannt"
 fi
 
+# Nur den Serverursprung teilen. Die CLI kann intern eine vollständige URL
+# verwenden, deren Nutzerinfo, Pfad, Query oder Fragment privat sein können.
+REPORT_ORIGIN="unbekannt"
+case "$CODER_URL" in
+  http://*|https://*)
+    authority="${CODER_URL#*://}"
+    authority="${authority%%[/?#]*}"
+    REPORT_ORIGIN="${CODER_URL%%://*}://${authority##*@}"
+    ;;
+esac
+
 jq -r -n \
   --slurpfile ws "$WORK/workspaces.json" \
   --slurpfile jobs "$WORK/jobs.json" \
-  --arg url "$CODER_URL" \
+  --arg url "$REPORT_ORIGIN" \
   --arg version "$VERSION" \
   --arg now "$NOW" \
   --arg since_ts "$SINCE_TS" \
   --arg since_label "$SINCE" '
-  def redact($m):
-    reduce ($m | to_entries[]) as $e (.;
-      if (($e.key | length) >= 4) then (split($e.key) | join($e.value)) else . end)
-    | gsub("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"; "<email>")
-    | gsub("/home/[A-Za-z0-9._-]+"; "/home/<user>");
+  # Nur Konstanten ausgeben: Regex-Ersetzungen können unbekannte Namen,
+  # Dateiinhalte und Secrets in einem beliebigen Fehlertext nicht ausschließen.
+  def error_class:
+    if . == null or . == "" then "-"
+    elif test("pull access denied|manifest unknown"; "i") then "image_pull"
+    elif test("out of memory|oomkill"; "i") then "out_of_memory"
+    elif test("connection refused"; "i") then "connection_refused"
+    elif test("deadline exceeded|timed out"; "i") then "timeout"
+    elif test("terraform apply"; "i") then "terraform_apply"
+    else "other (Rohtext nur lokal prüfen)" end;
 
   def ts: if . == null then null else (.[0:19] + "Z") end;
   def dur($a; $b):
     if $a == null or $b == null then "-"
     else (((($b | ts | fromdateiso8601) - ($a | ts | fromdateiso8601)) | floor | tostring) + "s")
     end;
-  def id8: if . == null then "-" else .[0:8] end;
-  def clean($m): (. // "-") | redact($m) | gsub("\n"; " ") | .[0:200];
 
   ($ws[0]) as $w |
   ($jobs[0]) as $j |
-  ($w | map(.template_name) | unique) as $tpl |
-  ($w | map({key: .name, value: ("ws-" + .id[0:8])}) | from_entries) as $wsmap |
-  ($w | map({key: .owner_name, value: ("user-" + .owner_id[0:8])}) | from_entries) as $usmap |
-  ($j | map(select((.metadata.workspace_name // "") != "" and .metadata.workspace_id != null)
-    | {key: .metadata.workspace_name, value: ("ws-" + .metadata.workspace_id[0:8])}) | from_entries) as $jmap |
-  (($wsmap + $usmap + $jmap)
-    | with_entries(select((.key | length) >= 4 and ((.key as $k | $tpl | index($k)) == null)))) as $map |
   ($w | group_by(.latest_build.status) | map({key: .[0].latest_build.status, value: length}) | from_entries) as $status |
   ($j | map(select((.created_at[0:19]) >= ($since_ts[0:19])))) as $jw |
 
@@ -158,7 +164,7 @@ jq -r -n \
   "| Workspace | Template | Build | Transition | Erstellt | Fehler |",
   "|---|---|---|---|---|---|",
   ($w[] | select(.latest_build.status == "failed")
-    | "| ws-\(.id[0:8]) | \(.template_name) | \(.latest_build.id[0:8]) | \(.latest_build.transition) | \(.latest_build.created_at[0:19]) | \(.latest_build.job.error | clean($map)) |"),
+     | "| ws-\(.id[0:8]) | \(.template_name) | \(.latest_build.id[0:8]) | \(.latest_build.transition) | \(.latest_build.created_at[0:19]) | \(.latest_build.job.error | error_class) |"),
   "",
   "## Provisioner",
   "",
@@ -171,7 +177,7 @@ jq -r -n \
   "| Job | Workspace | Template | Typ | Transition | Erstellt | Dauer | Fehler |",
   "|---|---|---|---|---|---|---|---|",
   ($jw | map(select(.status == "failed")) | sort_by(.created_at) | reverse | .[0:30][]
-    | "| \(.id[0:8]) | \(if .metadata.workspace_id == null then "-" else "ws-" + (.metadata.workspace_id[0:8]) end) | \(.metadata.template_name // "-") | \(.type // "-") | \(.metadata.workspace_build_transition // "-") | \(.created_at[0:19]) | \(dur(.started_at; .completed_at)) | \(.error | clean($map)) |"),
+     | "| \(.id[0:8]) | \(if .metadata.workspace_id == null then "-" else "ws-" + (.metadata.workspace_id[0:8]) end) | \(.metadata.template_name // "-") | \(.type // "-") | \(.metadata.workspace_build_transition // "-") | \(.created_at[0:19]) | \(dur(.started_at; .completed_at)) | \(.error | error_class) |"),
   "",
   "## Laufende und wartende Jobs",
   "",
@@ -182,9 +188,9 @@ jq -r -n \
   "",
   "## Hinweis",
   "",
-  "Namen sind durch Workspace-IDs (ws-…) und Besitzer-IDs (user-…) ersetzt,",
-  "E-Mail-Adressen und Home-Pfade sind entfernt. Diese Ausgabe enthält keine",
-  "personenbezogenen Daten und kann weitergegeben werden."
+  "Workspace-Namen sind durch IDs (ws-…) ersetzt. Freie Fehlertexte werden",
+  "nicht ausgegeben, nur feste Fehlerklassen. IDs bleiben zuordenbar;",
+  "die Ausgabe ist pseudonymisiert, nicht vollständig anonym. Rohlogs bleiben lokal."
 ' > "$WORK/out.md"
 
 # jq schreibt auch für leere Tabellen die Kopfzeile; das ist gewollt.
