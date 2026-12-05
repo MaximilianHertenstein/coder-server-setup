@@ -416,7 +416,7 @@ apt_install() {
     -o Dpkg::Options::=--force-confold "$@"
 }
 retry3 apt-get update
-apt_install ca-certificates curl gnupg openssl cron logrotate socat jq
+apt_install ca-certificates curl gnupg openssl cron logrotate socat jq python3
 # C/QEMU: Proxmox-vzdump/PBS braucht den Qemu-Gastagenten für Freeze/
 # Quiesce beim VM-Backup. Nur installieren, wenn die VM den virtio-Serial-
 # Channel wirklich hat – ohne Kanal startet qemu-ga fehl und hinterlässt
@@ -471,6 +471,7 @@ apt_install --no-upgrade docker-ce docker-ce-cli containerd.io docker-buildx-plu
 : "${DOCKER_ADDRESS_POOL_SIZE:=24}"
 DAEMON_JSON="/etc/docker/daemon.json"
 DOCKER_DAEMON_CHANGED=0
+DOCKER_POOL_CHANGED=0
 if [ -f "${DAEMON_JSON}" ]; then
   if grep -q '"max-size"' "${DAEMON_JSON}" && grep -q '"max-file"' "${DAEMON_JSON}"; then
     echo "daemon.json vorhanden und enthält bereits max-size/max-file – Log-Schlüssel bleiben, Adresspool wird geprüft."
@@ -499,6 +500,17 @@ fi
 
 # Adresspool validieren und ergänzen. Jeder laufende Workspace braucht ein
 # eigenes /24; der Docker-Standardpool ist dafür zu klein.
+# Ein bereits vorhandener Pool hat Vorrang: Die UFW-SSH-Sperre und der
+# Preflight müssen den tatsächlich aktiven Bereich treffen, nicht den Default.
+_pool_existing_base=$(jq -r '.["default-address-pools"][0].base // empty' "${DAEMON_JSON}" 2> /dev/null || true)
+_pool_existing_size=$(jq -r '.["default-address-pools"][0].size // empty' "${DAEMON_JSON}" 2> /dev/null || true)
+if [ -n "${_pool_existing_base}" ]; then
+  if [ "${DOCKER_ADDRESS_POOL_BASE}" != "${_pool_existing_base}" ]; then
+    echo "Hinweis: vorhandener Docker-Pool ${_pool_existing_base} hat Vorrang vor DOCKER_ADDRESS_POOL_BASE=${DOCKER_ADDRESS_POOL_BASE}."
+  fi
+  DOCKER_ADDRESS_POOL_BASE="${_pool_existing_base}"
+  [ -n "${_pool_existing_size}" ] && DOCKER_ADDRESS_POOL_SIZE="${_pool_existing_size}"
+fi
 pool_prefix="${DOCKER_ADDRESS_POOL_BASE#*/}"
 if ! [[ "${DOCKER_ADDRESS_POOL_BASE}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|[12][0-9]|3[0-2])$ ]] \
    || ! [[ "${DOCKER_ADDRESS_POOL_SIZE}" =~ ^[0-9]{1,2}$ ]] \
@@ -516,6 +528,39 @@ for pool_octet in ${DOCKER_ADDRESS_POOL_BASE%/*}; do
     fi
   done
 done
+# Coder vertraut X-Forwarded-For aus 172.16.0.0/12 (nur der vertrauenswürdige
+# Compose-Stack). Ein Workspace-Pool in diesem Bereich würde die Workspaces
+# selbst zu vertrauenswürdigen Proxies machen; Loopback ist ebenfalls tabu.
+case "${DOCKER_ADDRESS_POOL_BASE}" in
+  127.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*)
+    echo "Fehler: DOCKER_ADDRESS_POOL_BASE=${DOCKER_ADDRESS_POOL_BASE} liegt im Coder-Proxy-Vertrauensbereich (127/8 oder 172.16.0.0/12)." >&2
+    echo "Anderen Bereich wählen, z. B. 10.201.0.0/16." >&2
+    exit 1
+    ;;
+esac
+# Warnen, wenn der Pool eine bestehende Host-Route überlappt. Eine breite
+# 10/8-Route allein beweist keine Nutzung; der Betreiber entscheidet.
+if command -v ip > /dev/null 2>&1 && command -v python3 > /dev/null 2>&1; then
+  _pool_overlap=$(ip -j route 2> /dev/null | python3 -c '
+import ipaddress, json, sys
+pool = ipaddress.ip_network(sys.argv[1], strict=False)
+bad = []
+for route in json.load(sys.stdin):
+    dst = route.get("dst")
+    dev = route.get("dev", "")
+    if not dst or dst == "default" or dev.startswith(("br-", "docker", "veth")):
+        continue
+    try:
+        net = ipaddress.ip_network(dst, strict=False)
+    except ValueError:
+        continue
+    if pool.overlaps(net):
+        bad.append(f"{net} ({dev})")
+print(", ".join(bad))' "${DOCKER_ADDRESS_POOL_BASE}" 2> /dev/null || true)
+  if [ -n "${_pool_overlap}" ]; then
+    warn "Docker-Adresspool ${DOCKER_ADDRESS_POOL_BASE} überlappt Host-Route(n): ${_pool_overlap} – prüfen, ob das Schulnetz den Bereich nutzt."
+  fi
+fi
 pool_bits=$(( DOCKER_ADDRESS_POOL_SIZE - pool_prefix ))
 if [ "${pool_bits}" -lt 7 ]; then
   echo "Fehler: Adresspool bietet nur $((1 << pool_bits)) Netze; mindestens 128 für einen vollen Kurssatz nötig." >&2
@@ -543,6 +588,7 @@ if ! jq -e '.["default-address-pools"] | type == "array" and length > 0' \
   install -m 0644 "${pool_tmp}" "${DAEMON_JSON}"
   rm -f "${pool_tmp}"
   DOCKER_DAEMON_CHANGED=1
+  DOCKER_POOL_CHANGED=1
   echo "Docker-Adresspool ergänzt: ${DOCKER_ADDRESS_POOL_BASE} mit /${DOCKER_ADDRESS_POOL_SIZE} ($((1 << pool_bits)) Netze)."
 fi
 # Die Optionen liest der Daemon nur beim Start. Neu starten nur, wenn WIR die
@@ -554,6 +600,9 @@ fi
 if [ "${DOCKER_DAEMON_CHANGED}" -eq 1 ]; then
   if [ -n "$(docker ps -q 2>/dev/null || true)" ]; then
     warn "daemon.json geändert (Log-Limit/Adresspool), aber es laufen Container – Docker wird NICHT neu gestartet. Wirksam erst nach 'sudo systemctl restart docker'."
+    if [ "${DOCKER_POOL_CHANGED}" -eq 1 ]; then
+      fail "Docker-Adresspool ist noch nicht aktiv – 'sudo systemctl restart docker' ausführen und Setup erneut starten."
+    fi
   else
     systemctl restart docker
     echo "Docker-Daemon neu gestartet – Log-Limit und Adresspool gelten ab jetzt."
@@ -1618,9 +1667,14 @@ ufw default allow outgoing
 # "DENY" ohne Richtung, am Test-Host 2026-10-08 geprüft). 172.16.0.0/12
 # ist bewusst nur DIESE Quellregel: das Netz selbst bleibt für Container
 # erreichbar (Coder-Stack und Workspace-Netze laufen darin).
+POOL_DENY_RE="$(printf '%s' "${DOCKER_ADDRESS_POOL_BASE}" | sed 's/\./\\./g')"
 for _ssh_p in ${SSHD_PORTS}; do
   if ! ufw status | grep -qE "^${_ssh_p}/tcp[[:space:]]+DENY[[:space:]]+172\.16\.0\.0/12"; then
     ufw insert 1 deny from 172.16.0.0/12 to any port "${_ssh_p}" proto tcp
+  fi
+  if [ "${DOCKER_ADDRESS_POOL_BASE}" != "172.16.0.0/12" ] \
+    && ! ufw status | grep -qE "^${_ssh_p}/tcp[[:space:]]+DENY[[:space:]]+${POOL_DENY_RE}([[:space:]]|$)"; then
+    ufw insert 1 deny from "${DOCKER_ADDRESS_POOL_BASE}" to any port "${_ssh_p}" proto tcp
   fi
   ufw allow "${_ssh_p}/tcp"
 done
@@ -1745,6 +1799,21 @@ for _p in ${SSHD_PORTS}; do
 done
 if [ -n "${UFW_SSH_DOCKER_MISSING}" ]; then
   fail "SSH-DENY für Docker-Netze (172.16.0.0/12) fehlt in ufw für Port(s):${UFW_SSH_DOCKER_MISSING} – prüfen mit: sudo ufw status"
+fi
+# Der Workspace-Pool (v3-Netze) muss ebenfalls vor SSH geschützt sein; er
+# liegt bewusst außerhalb von 172.16.0.0/12.
+if [ "${DOCKER_ADDRESS_POOL_BASE}" != "172.16.0.0/12" ]; then
+  UFW_SSH_POOL_MISSING=""
+  for _p in ${SSHD_PORTS}; do
+    if grep -qE "^${_p}/tcp[[:space:]]+DENY[[:space:]]+${POOL_DENY_RE}([[:space:]]|$)" <<< "${UFW_STATUS}"; then
+      ok "SSH-Port ${_p}/tcp: Workspace-Pool ${DOCKER_ADDRESS_POOL_BASE} steht als DENY in ufw"
+    else
+      UFW_SSH_POOL_MISSING="${UFW_SSH_POOL_MISSING} ${_p}"
+    fi
+  done
+  if [ -n "${UFW_SSH_POOL_MISSING}" ]; then
+    fail "SSH-DENY für den Workspace-Pool ${DOCKER_ADDRESS_POOL_BASE} fehlt in ufw für Port(s):${UFW_SSH_POOL_MISSING} – prüfen mit: sudo ufw status"
+  fi
 fi
 # B13: ein einziger Check statt is-active/ping/Total-failed – "status sshd"
 # liefert nur Exit 0, wenn Dienst UND Jail antworten (der Reload-Retry oben

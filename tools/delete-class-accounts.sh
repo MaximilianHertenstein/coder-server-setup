@@ -16,6 +16,7 @@ DEFAULT_CODER_URL="https://coder.ghse-unterricht.de"
 CLASS=""
 DRY_RUN=0
 ASSUME_YES=0
+CONFIRM_CLASS=""
 TIMEOUT=600
 
 die() {
@@ -41,7 +42,8 @@ Gelöscht werden nur Konten mit exaktem Namen <klasse>-<nummer>.
 Optionen:
   --class <name>     Klassenname, z. B. 10a (sonst Abfrage)
   --dry-run          Nur anzeigen, was gelöscht würde
-  --yes              Bestätigung überspringen (für Automatisierung)
+  --yes              Ohne Rückfrage; verlangt --confirm-class <name>
+  --confirm-class <name>  Muss exakt dem Klassenname entsprechen
   --timeout <sek>    Zeitlimit für Workspace-Löschungen (Default: 600)
   -h, --help         Diese Hilfe
 
@@ -79,6 +81,11 @@ while [ "$#" -gt 0 ]; do
     --yes)
       ASSUME_YES=1
       shift
+      ;;
+    --confirm-class)
+      need_arg "$@"
+      CONFIRM_CLASS="$2"
+      shift 2
       ;;
     --timeout)
       need_arg "$@"
@@ -139,6 +146,14 @@ else
   CLASS=$(normalize_class "$CLASS")
   valid_class "$CLASS" \
     || die "Klassenname '$CLASS' ist ungültig (a-z, 0-9, Bindestriche; max. 24 Zeichen)"
+fi
+
+if [ -n "${CONFIRM_CLASS}" ] && [ "${CONFIRM_CLASS}" != "${CLASS}" ]; then
+  die "--confirm-class '${CONFIRM_CLASS}' passt nicht zu --class '${CLASS}'."
+fi
+if [ "${ASSUME_YES}" -eq 1 ] && [ "${DRY_RUN}" -eq 0 ] \
+  && [ "${CONFIRM_CLASS}" != "${CLASS}" ]; then
+  die "--yes braucht --confirm-class '${CLASS}' (Schutz vor einem falschen Klassennamen)."
 fi
 
 if [ -z "${CODER_SESSION_TOKEN:-}" ]; then

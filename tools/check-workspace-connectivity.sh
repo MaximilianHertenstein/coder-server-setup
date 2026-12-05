@@ -15,7 +15,6 @@ fi
 FAIL=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAIL=1; }
-skip() { echo "SKIP: $1"; }
 
 DOMAIN=${DOMAIN_CODER:-coder.ghse-unterricht.de}
 CODER_CONTAINER=${CODER_CONTAINER:-coder}
@@ -65,11 +64,13 @@ fi
 # --- Docker-Adresspool -----------------------------------------------------
 # Jeder laufende v3-Workspace bekommt ein eigenes /24. Ohne einen großen
 # default-address-pools-Pool scheitert der Start nach wenigen Workspaces.
+pool_base=""
 if ! command -v jq > /dev/null 2>&1; then
   fail "jq fehlt; Docker-Adresspool kann nicht geprüft werden"
 elif jq -e '.["default-address-pools"] | type == "array" and length > 0' \
     /etc/docker/daemon.json > /dev/null 2>&1; then
-  pass "Docker-Adresspool für Workspace-Netze ist konfiguriert"
+  pool_base=$(jq -r '.["default-address-pools"][0].base // empty' /etc/docker/daemon.json 2>/dev/null || true)
+  pass "Docker-Adresspool für Workspace-Netze ist konfiguriert (${pool_base:-Basis unbekannt})"
 else
   fail "Docker-Adresspool fehlt: /etc/docker/daemon.json braucht default-address-pools"
 fi
@@ -82,9 +83,47 @@ if docker network create "${preflight_net}" > /dev/null 2> "${WORK}/net.err"; th
     preflight_net=""
   fi
   pass "Docker kann ein Workspace-Netz anlegen (${subnet:-Subnetz unbekannt})"
+  if [ -n "${pool_base}" ] && [ -n "${subnet}" ]; then
+    if ! command -v python3 > /dev/null 2>&1; then
+      fail "python3 fehlt; ob das Netz im konfigurierten Pool liegt, ist nicht prüfbar"
+    elif python3 -c 'import ipaddress, sys
+try:
+    raise SystemExit(0 if ipaddress.ip_network(sys.argv[1], strict=False).subnet_of(
+        ipaddress.ip_network(sys.argv[2], strict=False)) else 1)
+except ValueError:
+    raise SystemExit(2)' "${subnet}" "${pool_base}"; then
+      pass "Workspace-Netz ${subnet} liegt im konfigurierten Pool ${pool_base}"
+    else
+      fail "Workspace-Netz ${subnet} liegt NICHT im Pool ${pool_base} – Docker läuft noch mit alter Konfiguration; 'sudo systemctl restart docker' ausführen"
+    fi
+  fi
 else
   fail "Docker kann kein Workspace-Netz anlegen: $(tr '\n' ' ' < "${WORK}/net.err")"
   preflight_net=""
+fi
+
+# --- Egress und Host-SSH ---------------------------------------------------
+for _net in 10.0.0.0/8 192.168.0.0/16; do
+  if iptables -C DOCKER-USER -d "${_net}" -j DROP 2>/dev/null; then
+    pass "DOCKER-USER sperrt Container-Zugriff nach ${_net}"
+  else
+    fail "DOCKER-USER sperrt ${_net} nicht – coder-egress-firewall prüfen"
+  fi
+done
+
+if ! command -v sshd > /dev/null 2>&1; then
+  fail "sshd fehlt; SSH-Ports für die Workspace-Sperre nicht prüfbar"
+elif ! sshd -T > /dev/null 2>&1; then
+  fail "sshd -T fehlgeschlagen; SSH-Ports nicht prüfbar"
+elif [ -n "${pool_base}" ]; then
+  pool_re=$(printf '%s' "${pool_base}" | sed 's/\./\\./g')
+  for _p in $(sshd -T 2>/dev/null | awk '/^port /{print $2}' | sort -u); do
+    if ufw status 2>/dev/null | grep -qE "^${_p}/tcp[[:space:]]+DENY[[:space:]]+${pool_re}([[:space:]]|$)"; then
+      pass "SSH-Port ${_p}/tcp ist für den Workspace-Pool ${pool_base} gesperrt"
+    else
+      fail "SSH-Port ${_p}/tcp ist für den Workspace-Pool ${pool_base} NICHT gesperrt"
+    fi
+  done
 fi
 
 # --- KI-Gateway aus --------------------------------------------------------
@@ -98,7 +137,7 @@ fi
 
 # --- Relay-Proben über temporäre TCP-Brücken -------------------------------
 if [ ! -x "$SOCAT" ]; then
-  skip "socat fehlt; Relay-Proben übersprungen"
+  fail "socat fehlt; Relay-Proben nicht möglich"
 else
   "$SOCAT" "TCP4-LISTEN:${PORT_CODER},bind=127.0.0.1,reuseaddr,fork" \
     "UNIX-CONNECT:/run/coder-workspace-relay/coder.sock" > "$WORK/coder.log" 2>&1 &

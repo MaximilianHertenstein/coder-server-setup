@@ -1,7 +1,7 @@
 # Sicherheit und Betriebsentscheidungen
 
 Workspace-Nutzer sind nicht vertrauenswürdig. Änderungen an Templates
-gegen die [Allowlist](templates/allowlist.md) prüfen.
+gegen die [Template-Allowlist](#8-template-allowlist) prüfen.
 
 ## 1. SSH
 
@@ -9,7 +9,12 @@ gegen die [Allowlist](templates/allowlist.md) prüfen.
 setzt `PasswordAuthentication yes`, `KbdInteractiveAuthentication yes`
 und `PermitRootLogin prohibit-password`. Das Setup prüft mit `sshd -T`.
 Die SSH-Ports kommen aus der wirksamen Konfiguration. UFW verwendet
-`allow`, damit `limit` die geteilte Schul-NAT nicht drosselt.
+`allow`, damit `limit` die geteilte Schul-NAT nicht drosselt. Zusätzlich
+sperrt das Setup den Docker-Adresspool der v3-Workspaces (Standard
+`10.201.0.0/16`) auf allen SSH-Ports; sonst erreicht ein Workspace den
+Host-SSH über sein Bridge-Gateway. Die Netzgrenze selbst liegt am
+Schulrouter; auf Hosts mit öffentlicher IP (z. B. Hetzner) ist
+schlüsselbasierter SSH oder eine externe Quellbeschränkung Pflicht.
 Fail2ban sperrt nach 5 Fehlversuchen in 10 Minuten zunächst für eine
 Stunde. Default für `FAIL2BAN_IGNORE_IP`: `127.0.0.1/8 ::1`. Bei Bedarf
 nur vertrauenswürdige Admin-Adressen ergänzen.
@@ -136,7 +141,7 @@ Docker-GID. Zugriff auf den Socket ist host-root-äquivalent. cAdvisor
 erreicht den Socket über den lesenden `/var/run`-Mount; dieser
 beschränkt die Docker-API nicht auf Lesezugriffe. cAdvisor hat keinen
 Host-Port. Der Socket bleibt auf diesem Host; daher ist die
-[Template-Allowlist](templates/allowlist.md) Dauerregel.
+[Template-Allowlist](#8-template-allowlist) Dauerregel.
 
 Caddy veröffentlicht 80/443. Coder (`3000`), PostgreSQL und cAdvisor
 haben keine Host-Ports. Prometheus (`9090`), node-exporter (`9100`)
@@ -144,10 +149,14 @@ und Grafana (`3001`) laufen auf Loopback. node-exporter hat das Host-PID-
 Namespace und lesende Host-Mounts, aber kein Host-Netz; seine
 Netzwerkzähler bilden den Container-Namespace ab.
 
-Hinter Caddy sieht Coder dessen Container-IP. Client-IP-Header werden
-nicht dem ganzen Compose-Netz anvertraut. Falls Client-IP-Audits
-nötig werden: feste Caddy-IP und `CODER_PROXY_TRUSTED_ORIGINS` auf
-genau diese IP begrenzen.
+Hinter Caddy sieht Coder dessen Container-IP. Das Compose-Netz
+(`172.16.0.0/12`) ist als Proxy-Quelle vertraut; dort laufen nur die
+Stack-Dienste. Workspace-Pools werden vom Setup außerhalb dieses
+Bereichs erzwungen, damit Workspaces keine `X-Forwarded-For`-Quelle
+werden. Ein kompromittierter Compose-Dienst könnte die Kopfzeile
+weiterhin fälschen; wer diese Restgrenze schließen will, gibt Caddy
+eine feste IP und setzt `CODER_PROXY_TRUSTED_ORIGINS` auf genau diese
+`/32`.
 
 ## 7. Weitere Entscheidungen
 
@@ -160,3 +169,48 @@ genau diese IP begrenzen.
 | D-Offsite | [Backups](OPERATIONS.md#8-backup) separat vom Host und verschlüsselt ablegen; Umsetzung offen. |
 | D-Update-Fenster, D-Reboot-Fenster | [Wartungsfenster](OPERATIONS.md#7-wartung) und [Nachtplan](OPERATIONS.md#9-automatische-aufgaben). |
 | D-Monitoring | [Alarme und Mailkanal](OPERATIONS.md#6-logs-und-monitoring). |
+
+## 8. Template-Allowlist
+
+Workspace-Konten sind nicht vertrauenswürdig. Der Docker-Socket im
+Coder-Dienst ist host-root-äquivalent. Die folgenden Grenzen gelten
+dauerhaft für Unterrichts-Templates.
+
+### Verboten im Workspace
+
+- Docker-Socket, auch `:ro`; sensible Host-Mounts wie `/`, `/etc`, `/root`
+  und `/opt/coder`.
+- `privileged`, zusätzliche Host-Capabilities wie `SYS_ADMIN`/`NET_ADMIN`,
+  `pid: host`, `network_mode: host`, `ipc: host`. Ein dokumentierter
+  Host-Netz-Workaround beim **Image-Build** ist kein Host-Netz für den
+  laufenden Workspace.
+- Gemeinsames Netz mit Stack-PostgreSQL. Geräte oder GPU nur mit
+  dokumentiertem Unterrichtsgrund.
+
+### Erlaubt
+
+Eigene, interne Bridge-Netze (`internal = true`, kein Default-Gateway,
+kein Internet) und Workspace-Volumes. Unterrichts-Templates binden
+`/run/coder-workspace-relay` und `/run/coder-package-relay` lesend ein;
+die Sockets erreichen nur Coder und den lokalen Paket-Proxy. Der
+Paket-Proxy lässt ausschließlich PyPI und Maven Central durch;
+`HTTP(S)_PROXY` zeigt auf den lokalen Socat vor dem Socket.
+
+`network_mode = "none"` ist für Coder-Workspaces unbrauchbar: Tailscale
+wertet das Netz als „down“, solange keine Nicht-Loopback-Adresse existiert
+(`AnyInterfaceUp`), baut dann keine DERP-Verbindung auf, und coderd erreicht
+den Agenten nicht. Editor, Terminal und Apps bleiben unerreichbar. Das
+interne Bridge-Netz liefert die nötige Adresse, aber weder Route noch DNS
+nach außen.
+
+CPU- und RAM-Limits sind Pflicht; die Werte stehen in der jeweiligen
+`main.tf`.
+
+### Abnahme pro Template
+
+1. Mounts, Capabilities, Netz und Limits im Template prüfen.
+2. Im gestarteten Workspace prüfen: kein Docker-Socket, keine fremden
+   Container und kein Zugriff auf `postgres:5432`.
+3. Unterrichtsbeispiel mit repräsentativer Last ausführen
+   und zeigen, dass CPU und RAM reichen.
+4. Template-Version, Prüfer, Datum und Ergebnis festhalten.

@@ -62,7 +62,15 @@ valid_ipv4() {
 }
 
 _oidc_internal_host=""
+_oidc_enabled=""
 if [ -r "${OIDC_ENV_FILE}" ]; then
+  _oidc_enabled="$(sed -n 's/^[[:space:]]*OIDC_ENABLED[[:space:]]*=[[:space:]]*//p' "${OIDC_ENV_FILE}" | tail -n1)"
+  _oidc_enabled="${_oidc_enabled%$'\r'}"
+  _oidc_enabled="${_oidc_enabled#\'}"
+  _oidc_enabled="${_oidc_enabled%\'}"
+  _oidc_enabled="${_oidc_enabled#\"}"
+  _oidc_enabled="${_oidc_enabled%\"}"
+  _oidc_enabled="${_oidc_enabled,,}"
   _oidc_internal_host="$(sed -n 's/^[[:space:]]*OIDC_INTERNAL_HOST[[:space:]]*=[[:space:]]*//p' "${OIDC_ENV_FILE}" | tail -n1)"
   _oidc_internal_host="${_oidc_internal_host%$'\r'}"
   _oidc_internal_host="${_oidc_internal_host#\'}"
@@ -72,15 +80,45 @@ if [ -r "${OIDC_ENV_FILE}" ]; then
   valid_ipv4 "${_oidc_internal_host}" || _oidc_internal_host=""
 fi
 
-if [ -n "${_oidc_internal_host}" ] && command -v docker > /dev/null 2>&1; then
+# OIDC aus oder auto ohne Zugangsdaten: keine Ausnahme. Sonst bliebe nach
+# dem Abschalten eine alte RETURN-Regel vor den DROPs stehen.
+case "${_oidc_enabled}" in
+  false|no|off|0) _oidc_internal_host="" ;;
+  auto|'')
+    _oidc_client_id="$(sed -n 's/^[[:space:]]*CODER_OIDC_CLIENT_ID[[:space:]]*=[[:space:]]*//p' "${OIDC_ENV_FILE}" 2> /dev/null | tail -n1)"
+    _oidc_secret="$(sed -n 's/^[[:space:]]*CODER_OIDC_CLIENT_SECRET[[:space:]]*=[[:space:]]*//p' "${OIDC_ENV_FILE}" 2> /dev/null | tail -n1)"
+    [ -n "${_oidc_client_id}" ] && [ -n "${_oidc_secret}" ] || _oidc_internal_host=""
+    ;;
+esac
+
+_compose_subnet=""
+if command -v docker > /dev/null 2>&1; then
   _compose_subnet="$(docker network inspect coder_default \
     -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2> /dev/null | head -n1)"
-  if [ -n "${_compose_subnet}" ]; then
-    if ! iptables -C DOCKER-USER -s "${_compose_subnet}" -d "${_oidc_internal_host}/32" \
-      -p tcp --dport 443 -j RETURN 2> /dev/null; then
-      iptables -I DOCKER-USER 2 -s "${_compose_subnet}" -d "${_oidc_internal_host}/32" \
-        -p tcp --dport 443 -j RETURN
+fi
+
+# Alte OIDC-Ausnahmen entfernen. Die aktuelle bleibt stehen; dadurch ist der
+# zweite Lauf idempotent, ein Hostwechsel oder Abschalten räumt aber auf.
+if [ -n "${_compose_subnet}" ]; then
+  while IFS= read -r _rule; do
+    case "${_rule}" in
+      "-A DOCKER-USER "*"-s ${_compose_subnet} "*"-d "*"/32 -p tcp --dport 443 -j RETURN"*) ;;
+      *) continue ;;
+    esac
+    if [ -n "${_oidc_internal_host}" ] \
+      && [[ "${_rule}" == *"-d ${_oidc_internal_host}/32 "* ]]; then
+      continue
     fi
+    # shellcheck disable=SC2086 # Regel-Spezifikation wird absichtlich zerlegt.
+    iptables -D DOCKER-USER ${_rule#-A DOCKER-USER } 2> /dev/null || true
+  done < <(iptables -S DOCKER-USER 2> /dev/null || true)
+fi
+
+if [ -n "${_oidc_internal_host}" ] && [ -n "${_compose_subnet}" ]; then
+  if ! iptables -C DOCKER-USER -s "${_compose_subnet}" -d "${_oidc_internal_host}/32" \
+    -p tcp --dport 443 -j RETURN 2> /dev/null; then
+    iptables -I DOCKER-USER 2 -s "${_compose_subnet}" -d "${_oidc_internal_host}/32" \
+      -p tcp --dport 443 -j RETURN
   fi
 fi
 

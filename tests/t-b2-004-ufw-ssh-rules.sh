@@ -89,6 +89,11 @@ case " $* " in
       printf '%s\n' "${FAKE_UFW_STATUS:-Status: inactive}"
     fi
     ;;
+  *" default "*)
+    # "ufw default allow outgoing" ist keine Regel und darf den Status
+    # nicht auf den Nach-Zustand heben.
+    printf 'Default changed\n'
+    ;;
   *" delete "*|*" limit "*|*" allow "*|*" enable "*|*" insert "*)
     if [ -n "${FAKE_UFW_STATE:-}" ]; then
       printf '%s\n' "${FAKE_UFW_STATUS_AFTER:-${FAKE_UFW_STATUS:-Status: inactive}}" > "${FAKE_UFW_STATE}"
@@ -119,6 +124,7 @@ run_all() {  # $1=Status $2=Status nach Aenderung $3=RC $4=Markerdatei
     ok()   { echo "OK: $1"; }
     fail() { echo "FEHLER: $1"; }
     export SSHD_PORTS="${SSHD_PORTS:-22}"
+    export DOCKER_ADDRESS_POOL_BASE="${DOCKER_ADDRESS_POOL_BASE:-172.16.0.0/12}"
     export FAKE_UFW_STATUS="${status}"
     export FAKE_UFW_STATUS_AFTER="${after}"
     export FAKE_UFW_RC="${rc}"
@@ -187,6 +193,13 @@ S_ONLY_80_D='Status: active
 22/tcp                     DENY        172.16.0.0/12
 80/tcp                     ALLOW       Anywhere
 443/tcp                    ALLOW       Anywhere'
+S_POOL_OK='Status: active
+22/tcp                     DENY        172.16.0.0/12
+22/tcp                     DENY        10.201.0.0/16
+22/tcp                     ALLOW       Anywhere'
+S_POOL_MISSING='Status: active
+22/tcp                     DENY        172.16.0.0/12
+22/tcp                     ALLOW       Anywhere'
 
 # --- Pfad A: alte limit-Regel vorhanden -------------------------------------
 # Die eigene limit-Regel frueherer Laeufe wird nach dem neuen allow entfernt
@@ -264,6 +277,23 @@ assert_no_calls "insert 1 deny" "B3a: vorhandene DENY-Regel wird nicht duplizier
 grep -qF 'ufw insert 1 deny from 172.16.0.0/12' "${SETUP}" \
   && pass "B3a: insert-Zeile steht im Setup" \
   || fail "B3a: insert-Zeile fehlt im Setup"
+
+# --- Workspace-Pool: eigene DENY-Regel vor dem allow ------------------------
+DOCKER_ADDRESS_POOL_BASE=10.201.0.0/16
+capture "${S_POOL_OK}" "${S_POOL_OK}" 0
+assert_rc 0 "Workspace-Pool: vorhandene DENY laeuft weiter"
+assert_out "Workspace-Pool 10.201.0.0/16 steht als DENY" \
+  "Workspace-Pool: Abschlusscheck bestaetigt die DENY-Regel"
+assert_no_calls "insert 1 deny from 10.201.0.0/16" \
+  "Workspace-Pool: vorhandene DENY wird nicht dupliziert"
+
+capture "${S_POOL_MISSING}" "${S_POOL_OK}" 0
+assert_rc 0 "Workspace-Pool: fehlende DENY wird ergaenzt"
+assert_calls "insert 1 deny from 10.201.0.0/16 to any port 22 proto tcp" \
+  "Workspace-Pool: DENY wird gesetzt"
+assert_out "Workspace-Pool 10.201.0.0/16 steht als DENY" \
+  "Workspace-Pool: Abschlusscheck nach dem Insert"
+unset DOCKER_ADDRESS_POOL_BASE
 
 # --- Abschlusscheck ---------------------------------------------------------
 capture "${S_ALLOW_22_WORLD}" "${S_ALLOW_22_WORLD_D}" 0

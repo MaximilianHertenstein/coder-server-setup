@@ -206,7 +206,7 @@ run_script > "${WORK}/out5.txt" 2>&1 || RC=$?
 # --- OIDC-Ausnahme fuer den internen Issuer --------------------------------
 ST_OIDC="${WORK}/state-oidc"
 mkdir -p "${ST_OIDC}"
-printf 'OIDC_INTERNAL_HOST=10.0.0.1\n' > "${WORK}/oidc-exception.env"
+printf 'OIDC_ENABLED=true\nOIDC_INTERNAL_HOST=10.0.0.1\n' > "${WORK}/oidc-exception.env"
 RC=0
 run_script "${WORK}/oidc-exception.env" "${ST_OIDC}" > "${WORK}/out6.txt" 2>&1 || RC=$?
 [ "${RC}" -eq 0 ] && pass "OIDC-Ausnahme: rc 0" || fail "OIDC-Ausnahme: rc=${RC} ($(cat "${WORK}/out6.txt"))"
@@ -235,6 +235,28 @@ if [ "${RC}" -eq 0 ] && [ "$(grep -c '^-I DOCKER-USER' "${CALLS}" || true)" -eq 
 else
   fail "OIDC-Ausnahme: -I beim zweiten Lauf oder rc=${RC}"
 fi
+printf 'OIDC_ENABLED=true\nOIDC_INTERNAL_HOST=10.0.0.2\n' > "${WORK}/oidc-moved.env"
+RC=0
+run_script "${WORK}/oidc-moved.env" "${ST_OIDC}" > "${WORK}/out7b.txt" 2>&1 || RC=$?
+OIDC_MOVED="$(cat "${ST_OIDC}/DOCKER-USER" 2>/dev/null || true)"
+if [ "${RC}" -eq 0 ] \
+  && [ "$(printf '%s\n' "${OIDC_MOVED}" | grep -c . || true)" -eq 4 ] \
+  && printf '%s\n' "${OIDC_MOVED}" | grep -q -- '-d 10.0.0.2/32' \
+  && ! printf '%s\n' "${OIDC_MOVED}" | grep -q -- '-d 10.0.0.1/32'; then
+  pass "OIDC-Hostwechsel entfernt die alte Ausnahme"
+else
+  fail "OIDC-Hostwechsel: rc=${RC}, Regeln=$(printf '%s\n' "${OIDC_MOVED}" | grep -c . || true)"
+fi
+
+printf 'OIDC_ENABLED=false\nOIDC_INTERNAL_HOST=10.0.0.2\n' > "${WORK}/oidc-off.env"
+RC=0
+run_script "${WORK}/oidc-off.env" "${ST_OIDC}" > "${WORK}/out7c.txt" 2>&1 || RC=$?
+if [ "${RC}" -eq 0 ] && [ "$(grep -c . "${ST_OIDC}/DOCKER-USER" 2>/dev/null || true)" -eq 3 ]; then
+  pass "OIDC_ENABLED=false entfernt die Ausnahme"
+else
+  fail "OIDC_ENABLED=false: rc=${RC}, Regeln=$(grep -c . "${ST_OIDC}/DOCKER-USER" 2>/dev/null || true)"
+fi
+
 ST_BAD="${WORK}/state-bad"
 mkdir -p "${ST_BAD}"
 printf 'OIDC_INTERNAL_HOST=10.0.0.999\n' > "${WORK}/oidc-bad.env"

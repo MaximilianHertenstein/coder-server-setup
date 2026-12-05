@@ -14,7 +14,7 @@ auf das Schulnetz beschränkt. Zugang, Netzweg und Abnahme:
 | den Server prüfen, warten oder IServ einrichten willst | [Betrieb](OPERATIONS.md) |
 | Daten zurückspielen willst | [Restore](RESTORE.md) |
 | eine Fehlermeldung suchst | [Fehlerbilder](TROUBLESHOOTING.md) |
-| SSH, TLS, Firewall oder Workspace-Isolation änderst | [Sicherheitsregeln](SECURITY.md), [Template-Allowlist](templates/allowlist.md) |
+| SSH, TLS, Firewall oder Workspace-Isolation änderst | [Sicherheitsregeln inkl. Template-Allowlist](SECURITY.md) |
 | auf Hetzner testest oder Coder-CLI/CI am Schulserver nutzt | [Zugänge und Deployment](AGENTEN.md) |
 | Klassenkonten, Diagnosen oder Workspace-Updates verwaltest | [Werkzeuge](tools/README.md) |
 | mit Unterrichts-Templates arbeitest | [coder_templates](https://github.com/MaximilianHertenstein/coder_templates) |
@@ -58,11 +58,9 @@ Produktionszugriff. Optionale Compose- und Caddy-Prüfungen brauchen
 Docker. Für Änderungen am Setup folgen zwei vollständige Läufe auf dem
 [Testhost](AGENTEN.md#4-setup-und-templates-testen).
 
-Prüfstand 2026-12-02: 15 Testdateien, 482 lokale und 479 Hetzner-`PASS`,
-jeweils 0 `FAIL`; drei Ausführungsprüfungen entfallen als root. Die
-Integration umfasste zwei Setup-Läufe, parallele Backups und einen
-PostgreSQL-18-Import mit Datenprobe `1`. Die lokale Korrekturfassung wartet
-auf Freigabe; der Prüfstand beschreibt keinen Produktionsrollout.
+Prüfstand 2026-12-05: 18 Testdateien, 533 lokale `PASS`, 0 `FAIL`.
+Auf Hetzner: Setup-Lauf 82 OK, 0 Fehler; Vorabprüfung 16/16;
+Workspace-Pool 10.201 mit SSH-Sperre und echtem v3-Workspace geprüft.
 
 ## Offene Punkte – wer macht was
 
@@ -79,6 +77,6 @@ auf Freigabe; der Prüfstand beschreibt keinen Produktionsrollout.
 | IServ meldet `invalid_grant` beim Refresh: Login- und Fehlerzeit vergleichen. | Betreiber + IServ-Admin | [OIDC-Refresh](TROUBLESHOOTING.md#b12-iserv-refresh-invalid_grant) |
 | CI-Token vor Ablauf erneuern, zuletzt bekannter Termin: 2027-02-27. | Betreiber | [Deploy-Konto](AGENTEN.md#32-schulserver-deploy-konto) |
 | Neue Template-Versionen freigeben und über die CI aktivieren. Dann je verwendetem Template zunächst einen gestoppten Workspace aktualisieren und einzeln starten. | Betreiber | [Arbeitsablauf für Template-Updates](tools/README.md#workspaces-auf-eine-neue-template-version-heben) |
-| CPU-/RAM-Spielraum je verwendetem Template am Beispiel belegen. | Betreiber | [Template-Abnahme](templates/allowlist.md#abnahme-pro-template) |
+| CPU-/RAM-Spielraum je verwendetem Template belegen und eine Obergrenze oder einen Alarm für gleichzeitig laufende Workspaces festlegen (4 GB/2 CPU je Workspace). | Betreiber | [Template-Abnahme](SECURITY.md#abnahme-pro-template) |
 | Grafana-Mail an `hert@ghse.de` über IServ-SMTP einrichten. Bis dahin Backup täglich prüfen; Platzreserve und Wiederanlauf nach 03:00 im Blick behalten. | Betreiber | [Monitoring](OPERATIONS.md#6-logs-und-monitoring) |
 | DNS-01 nur bei dauerhaft blockierter ACME-Challenge oder ausgeschöpftem Domainbudget klären. | Netzwerkadmin + Domainverwalter | [TLS](SECURITY.md#3-tls-und-sni) |

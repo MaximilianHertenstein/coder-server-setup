@@ -337,7 +337,8 @@ sein. Die Templates brauchen ihre unveränderlichen `v3`-Images.
 **Reihenfolge ist zwingend:** Die CI promotet jedes geänderte Template
 sofort zur aktiven Version. Ein Workspace ohne Coder-Relay-Socket
 startet nicht. Also erst Setup auf dem Schulserver, dann
-`tools/check-workspace-connectivity.sh` (beide Sockets, Docker-Adresspool,
+`tools/check-workspace-connectivity.sh` (beide Sockets, aktiver
+Docker-Adresspool, UFW-SSH-Sperre für den Workspace-Pool, DOCKER-USER,
 PyPI/Maven, Ablehnung von KI-Diensten), dann Repo pushen.
 Die bisherigen Template-Versionen bleiben bis dahin aktiv.
 

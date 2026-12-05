@@ -49,7 +49,8 @@ Service-Accounts und das eigene Konto sind geschützt. Das Skript
 sperrt die Konten, wartet auf alle Workspace-Löschungen und löscht
 erst danach die Konten. Nach einem Timeout (Standard 600 s) können
 Konten gesperrt bleiben; ein erneuter Lauf setzt das Aufräumen fort.
-`--yes` überspringt die Bestätigung.
+`--yes` überspringt die interaktive Bestätigung nur zusammen mit
+`--confirm-class <klasse>`; der Wert muss exakt dem Klassenname entsprechen.
 
 Für einzelne Konten: `coder users suspend <name>` erhält die
 Workspaces. Vor `coder users delete <name>` die Workspaces des
@@ -98,7 +99,8 @@ Voraussetzungen: `coder`, `curl`, `jq`, passender CLI-Login oder
 
 ## Rollout-Vorabprüfung
 
-Vor dem Aktivieren neuer Template-Versionen auf dem Coder-Host als root:
+Vor dem Aktivieren neuer Template-Versionen auf dem Coder-Host als root.
+Nötig sind `docker`, `jq`, `python3`, `socat`, `ufw` und `iptables`:
 
 ```bash
 sudo env DOMAIN_CODER=coder.ghse-unterricht.de ./tools/check-workspace-connectivity.sh
@@ -106,13 +108,14 @@ sudo env DOMAIN_CODER=coder.ghse-unterricht.de ./tools/check-workspace-connectiv
 
 Das Skript prüft beide Relay-Sockets samt Rechten, dass Squid nur auf
 `127.0.0.1:3128` lauscht, den Docker-Adresspool und ein echtes
-Workspace-Netz, das abgeschaltete KI-Gateway sowie echte Anfragen:
-Coder über den Relay-Socket, PyPI und Maven Central über den
-Paket-Proxy, und die Abweisung von `example.com` und
-`api.openai.com` mit 403. Es legt für die Pool-Prüfung nur ein
-temporäres Docker-Netz an und entfernt es wieder; sonst verändert es
-nichts. Es beendet sich mit Exit 1, solange ein Punkt fehlt. Erst danach
-Templates pushen.
+Workspace-Netz (auch: liegt es im konfigurierten Pool?), die
+UFW-SSH-Sperre für den Workspace-Pool, die DOCKER-USER-Sperren, das
+abgeschaltete KI-Gateway sowie echte Anfragen: Coder über den
+Relay-Socket, PyPI und Maven Central über den Paket-Proxy, und die
+Abweisung von `example.com` und `api.openai.com` mit 403. Es legt für
+die Pool-Prüfung nur ein temporäres Docker-Netz an und entfernt es
+wieder; sonst verändert es nichts. Es beendet sich mit Exit 1, solange
+ein Punkt fehlt. Erst danach Templates pushen.
 
 Der Adresspool ist Pflicht: Jeder laufende v3-Workspace bekommt ein
 eigenes internes Docker-Netz. Der Docker-Standardpool reicht nur für
