@@ -297,6 +297,14 @@ if command -v docker > /dev/null 2>&1 && docker compose version > /dev/null 2>&1
   ON_JSON=$( cd "$ON_DIR" && POSTGRES_PASSWORD=test GRAFANA_ADMIN_PASSWORD=test \
     docker compose -f compose.yml config --format json 2>/dev/null )
 
+  if printf '%s\n' "$OFF_JSON" "$ON_JSON" | jq -se \
+      'length == 2 and all(.[]; .services.coder.environment.CODER_AI_GATEWAY_ENABLED == "false"
+         and .services.coder.environment.CODER_AI_GATEWAY_ALLOW_BYOK == "false")' > /dev/null; then
+    pass "Coder AI Gateway und BYOK mit und ohne IServ deaktiviert"
+  else
+    fail "Coder AI Gateway oder BYOK nicht ausdrücklich deaktiviert"
+  fi
+
   if echo "$OFF_JSON" | jq -e '.services.coder.environment.CODER_OIDC_CLIENT_ID == null' > /dev/null; then
     pass "deaktiviert: keine OIDC-Variable im coder-Service"
   else

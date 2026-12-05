@@ -25,8 +25,8 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
 # --- 1. Struktur: verwaltete Dateien nutzen atomaren Schreibhelfer ----------
-# 16 direkte write_managed-Adressen (B3b: coder-egress-firewall.service,
-# Image-Pull-Timer: Skript, Service, Timer, Logrotate).
+# 22 direkte write_managed-Adressen einschließlich Egress-Dienst,
+# Workspace-Durchgang, Paket-Proxy und Image-Pull-Timer.
 # SSH-Drop-In und versions.env adressieren ueber Variablen und stehen nicht
 # in dieser Liste (unten separat geprueft).
 EXPECTED="/opt/coder/docker-compose.yml
@@ -41,14 +41,20 @@ EXPECTED="/opt/coder/docker-compose.yml
 /etc/cron.d/coder-backup
 /etc/logrotate.d/coder-backup
 /etc/systemd/system/coder-egress-firewall.service
+/etc/systemd/system/coder-workspace-relay.socket
+/etc/systemd/system/coder-workspace-relay.service
+/etc/coder-package-proxy.conf
+/etc/systemd/system/coder-package-proxy.service
+/etc/systemd/system/coder-package-relay.socket
+/etc/systemd/system/coder-package-relay.service
 /opt/coder/pull-workspace-images.sh
 /etc/systemd/system/coder-image-pull.service
 /etc/systemd/system/coder-image-pull.timer
 /etc/logrotate.d/coder-image-pull"
 
-N_MANAGED=$(grep -c '^write_managed "/' "${SETUP}")
+N_MANAGED=$(grep -c '^write_managed "/' "${SETUP}" || true)
 echo "INFO: write_managed=${N_MANAGED}"
-[ "${N_MANAGED}" -eq 16 ] && pass "alle 16 direkt adressierten Dateien nutzen write_managed" || fail "write_managed-Anzahl=${N_MANAGED} (erwartet 16)"
+[ "${N_MANAGED}" -eq 22 ] && pass "alle 22 direkt adressierten Dateien nutzen write_managed" || fail "write_managed-Anzahl=${N_MANAGED} (erwartet 22)"
 grep -qF 'write_managed "${VERSIONS_FILE}"' "${SETUP}" && pass "versions.env nutzt ebenfalls write_managed" || fail "versions.env nutzt write_managed nicht"
 
 # SSH-Drop-In: eigene Policy-Datei,

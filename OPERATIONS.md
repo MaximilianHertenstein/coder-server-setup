@@ -283,3 +283,130 @@ und das erste Backup prüfen. Eine echte Workspace-App vom Schulnetz aus
 aufrufen: Wildcard-DNS und On-Demand-Zertifikat, Agent-Verbindung und
 Hairpin testen. Ergebnisse mit offenen Abnahmen im
 [README](README.md#offene-punkte--wer-macht-was) abgleichen.
+
+## 12. Klassenarbeiten ohne KI
+
+Die [Sperre von KI-Agenten](SECURITY.md#7-weitere-entscheidungen) gilt
+auch außerhalb von Klassenarbeiten. In der Prüfung muss zusätzlich
+der Prüfungsrechner auf die erlaubten Programme und Seiten begrenzt
+sein.
+
+### Offline auf verwalteten Windows-Rechnern
+
+Wenn Coder für die Arbeit nicht erforderlich ist, den
+[IServ-Prüfungsmodus (Windows)](https://doku.iserv.de/modules/computer/#prufungsmodus-windows)
+auf Rechnern der IServ-Domäne nutzen. Er sperrt Internet und andere
+Netzwerkdienste, einschließlich Coder. Die Lehrkraft legt die Aufgaben
+in `Assignment` ab (Laufwerk `G:`); die Schüler speichern in `Return`
+(Laufwerk `H:`). Editor und benötigte Laufzeit vorher lokal bereitstellen.
+
+Mit einem Testkonto am Prüfungsrechner prüfen: Aufgabe öffnen, mit der
+freigegebenen Software bearbeiten, nach erneuter Anmeldung am selben
+Rechner wieder öffnen und als Lehrkraft die Abgabe lesen. Eigene
+Datenträger lassen sich mit dem IServ-Modus allein nicht ausschließen.
+Nach dem Speichern alle Prüflinge abmelden und den Modus aufheben.
+
+### Klassenarbeit mit Coder
+
+Eigene Prüfungskonten, frische Workspaces und einen getrennten
+Prüfungszugang vorsehen. Der verwaltete Schulrechner darf nur die
+Prüfungsumgebung öffnen. Normale Workspaces und deren Dateien gehören
+nicht in die Prüfung. Für jeden Prüfungs-Workspace ausgehenden Zugriff
+auf den vorgesehenen Coder-Endpunkt begrenzen; Werkzeuge und Aufgaben
+vorab bereitstellen. Das KI-Gateway muss aus sein.
+
+Die erlaubten Ausführungswege hängen vom Fach ab. Freie Shell, SSH,
+Portweiterleitung und Installation zusätzlicher Erweiterungen oder
+Programme müssen gesperrt sein. Ausgeblendete Schaltflächen reichen
+nicht. Coder Browser-only benötigt eine Lizenz und ersetzt keine Sperre
+der Shell im Webeditor.
+
+Vor Freigabe mit einem Schüler-Testkonto im Prüfungsraum abnehmen:
+Aufgabe öffnen, die erlaubten Programme ausführen, speichern,
+wiederanmelden und Abgabe aus Lehrersicht prüfen. Externe Websites und
+KI-Dienste, normale Workspaces, andere Prüfungs-Workspaces sowie die
+gesperrten Zugänge jeweils tatsächlich aufrufen und Ablehnung prüfen.
+
+## 13. Unterrichts-Workspaces ohne Internetzugang
+
+Für die vorbereiteten Templates zuerst das Server-Setup ausrollen.
+Vor der Template-Aktivierung müssen Caddy per HTTPS,
+`coder-workspace-relay.socket` und `coder-package-relay.socket` bereit
+sein. Die Templates brauchen ihre unveränderlichen `v3`-Images.
+
+**Reihenfolge ist zwingend:** Die CI promotet jedes geänderte Template
+sofort zur aktiven Version. Ein Workspace ohne Coder-Relay-Socket
+startet nicht. Also erst Setup auf dem Schulserver, dann
+`tools/check-workspace-connectivity.sh` (beide Sockets, PyPI/Maven,
+Ablehnung von KI-Diensten), dann Repo pushen.
+Die bisherigen Template-Versionen bleiben bis dahin aktiv.
+
+Je Template zunächst einen Test-Workspace starten. Editor,
+Dateibrowser, Unterrichtscode und private App-Ports prüfen. Im
+Browser die Installation einer zusätzlichen Test-Erweiterung
+prüfen. Im Container muss `eth0` im internen Netz stehen, ohne
+Default-Route und ohne DNS nach außen; externe Adressen dürfen nicht
+erreichbar sein. `network_mode = "none"` ist untauglich, weil Tailscale
+das Netz dann für „down“ hält und coderd den Agenten nicht erreicht.
+Anschließend den Versionswechsel an
+einem gestoppten Workspace prüfen: Dateien, `START_HIER.md`,
+Einstellungen und bestehende Maven-Dateien bleiben erhalten. Siehe
+[Workspace-Update](tools/README.md#workspaces-auf-eine-neue-template-version-heben).
+
+Bibliotheken kommen auf zwei Wegen: mit dem Image (Python derzeit nur
+Standardbibliothek, Java ein vorbereitetes Maven-Repository) oder zur
+Laufzeit über den Paket-Proxy. Er erlaubt ausschließlich PyPI und Maven
+Central, alles andere wird mit 403 abgewiesen; die Allowlist steht in
+`/etc/coder-package-proxy.conf`. Im Workspace zeigt `HTTP(S)_PROXY` auf
+`127.0.0.1:3128`, davor liegt ein Socat auf dem lesend eingebundenen
+`/run/coder-package-relay/proxy.sock`. Maven bekommt die Proxy-Werte über
+`MAVEN_OPTS`.
+
+Im Workspace prüfen:
+
+```bash
+pip install --no-cache-dir six
+curl -sS -o /dev/null -w '%{http_code}\n' https://pypi.org/simple/
+curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/   # erwartet 403
+curl --noproxy '*' -sS --max-time 3 https://example.com/ 2>&1 | tail -n 1  # kein Weg
+```
+
+Für Java `mvn dependency:get -Dartifact=...` ohne `-o` testen; mit
+`MAVEN_OPTS` läuft der Abruf über den Proxy. Ein neuer Paketquelle-Host
+braucht einen Eintrag in der Allowlist, `systemctl reload
+coder-package-proxy` und einen Template-Test.
+
+Alte Template-Versionen und bisherige Archive behalten ihre
+Netzanbindung, bis ihre Nutzung unterbunden oder sie umgestellt sind.
+
+## 14. KI-Gateway abschalten und prüfen
+
+Das Setup schreibt in den Dienst `coder` der Compose-Datei
+`CODER_AI_GATEWAY_ENABLED=false` und
+`CODER_AI_GATEWAY_ALLOW_BYOK=false`. Beides sind Startwerte von
+`coderd`; sie lassen sich nicht über die API ändern. Änderungen also
+auf dem Host, danach nur den Coder-Dienst neu erzeugen:
+
+```bash
+sudo grep -n 'AI_GATEWAY' /opt/coder/docker-compose.yml
+cd /opt/coder && sudo docker compose up -d coder
+docker exec coder printenv CODER_AI_GATEWAY_ENABLED CODER_AI_GATEWAY_ALLOW_BYOK
+curl -fsS "https://${DOMAIN_CODER}/healthz"
+```
+
+Fehlt eine Zeile, vor dem Neustart unter `environment` ergänzen und die
+Compose-Datei vorher sichern. PostgreSQL und Workspace-Volumes bleiben
+unberührt; laufende Agenten verbinden sich neu. Bereits gespeicherte
+BYOK-Schlüssel bleiben in der Datenbank, sind ohne Gateway aber wirkungslos;
+nichts löschen.
+
+Gegenprobe über die API mit einem Admin-Token:
+
+```bash
+curl -sS -H "Coder-Session-Token: $TOKEN" \
+  "https://${DOMAIN_CODER}/api/v2/deployment/config" |
+  jq -r '.options[] | select(.name == "AI Bridge Enabled" or .name == "AI Bridge Allow BYOK") | "\(.name) = \(.value)"'
+```
+
+Erwartet: `false` für beide. Die Namen stammen aus der abgekündigten
+AIBridge-Bezeichnung; `AI Bridge Enabled` entspricht dem AI Gateway.

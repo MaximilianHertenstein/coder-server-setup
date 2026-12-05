@@ -413,7 +413,7 @@ apt_install() {
     -o Dpkg::Options::=--force-confold "$@"
 }
 retry3 apt-get update
-apt_install ca-certificates curl gnupg openssl cron logrotate
+apt_install ca-certificates curl gnupg openssl cron logrotate socat
 # C/QEMU: Proxmox-vzdump/PBS braucht den Qemu-Gastagenten für Freeze/
 # Quiesce beim VM-Backup. Nur installieren, wenn die VM den virtio-Serial-
 # Channel wirklich hat – ohne Kanal startet qemu-ga fehl und hinterlässt
@@ -693,6 +693,10 @@ ${OIDC_COMPOSE_BLOCK}
       # B6: Telemetrie an Coder, Inc. bewusst aus – unabhängig davon, was der
       # Build aktuell standardmäßig tut.
       - CODER_TELEMETRY_ENABLE=false
+      # Coder startet seinen KI-Chatdienst nur mit aktivem AI Gateway.
+      - CODER_AI_GATEWAY_ENABLED=false
+      # BYOK bleibt aus, falls das Gateway je wieder eingeschaltet wird.
+      - CODER_AI_GATEWAY_ALLOW_BYOK=false
       # A8: Coder sitzt hinter Caddy und sieht ohne diese Werte nur die
       # Container-IP des Proxys – Audit-Log und IP-Rate-Limits würden überall
       # dieselbe Adresse zeigen. Vertrauen nur Docker-Netz (172.16.0.0/12,
@@ -1716,10 +1720,157 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 EOF
+
+# Netzwerklose Workspaces erhalten einen TLS-Durchgang nur zu Caddy.
+# In den Container kommt ausschließlich dieses Socket-Verzeichnis.
+write_managed "/etc/systemd/system/coder-workspace-relay.socket" 644 - <<'EOF'
+[Unit]
+Description=Coder-Zugang für Workspaces ohne Docker-Netz
+
+[Socket]
+ListenStream=/run/coder-workspace-relay/coder.sock
+DirectoryMode=0755
+SocketMode=0666
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+EOF
+write_managed "/etc/systemd/system/coder-workspace-relay.service" 644 - <<'EOF'
+[Unit]
+Description=TLS-Durchgang der Workspaces zum lokalen Caddy
+
+[Service]
+# Agent-Steuerung und DERP halten mehrere Verbindungen pro Workspace offen.
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=1024 127.0.0.1:443
+LimitNOFILE=8192
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+EOF
+
 systemctl daemon-reload
 systemctl enable coder-egress-firewall.service > /dev/null 2>&1
 systemctl restart coder-egress-firewall.service
 ok "Workspace-Egress-Sperre aktiv (systemd coder-egress-firewall → /opt/coder/workspace-egress.sh)"
+systemctl enable --now coder-workspace-relay.socket > /dev/null 2>&1
+if [ -S /run/coder-workspace-relay/coder.sock ] &&
+   [ "$(stat -c '%a:%u:%g' /run/coder-workspace-relay)" = "755:0:0" ] &&
+   [ "$(stat -c '%a:%u:%g' /run/coder-workspace-relay/coder.sock)" = "666:0:0" ]; then
+  ok "Coder-Durchgang für netzwerklose Workspaces bereit"
+else
+  fail "Coder-Durchgang nicht bereit – coder-workspace-relay.socket prüfen"
+fi
+
+# Paket-Proxy: Workspaces dürfen PyPI und Maven Central erreichen, sonst
+# nichts. Squid prüft den Zielhostnamen im CONNECT; der Zugang läuft wie
+# beim Coder-Relay über einen Unix-Socket. Squid lauscht nur auf
+# 127.0.0.1; die Distributionseinheit wird stillgelegt, damit nichts auf
+# allen Adressen lauscht.
+apt_install squid
+systemctl disable --now squid > /dev/null 2>&1 || true
+systemctl mask squid > /dev/null 2>&1 || true
+write_managed "/etc/coder-package-proxy.conf" 644 - <<'EOF'
+# Nur Paketquellen. Alles andere wird abgewiesen, auch KI-Dienste.
+http_port 127.0.0.1:3128
+visible_hostname coder-package-proxy
+pid_filename /run/squid/coder-package-proxy.pid
+
+acl CONNECT method CONNECT
+acl SSL_ports port 443
+acl erlaubte_ziele dstdomain .pypi.org .pythonhosted.org .maven.apache.org .maven.org
+
+http_access allow CONNECT SSL_ports erlaubte_ziele
+http_access allow erlaubte_ziele
+http_access deny all
+
+# CONNECT-Tunnel sind nicht cachebar; kein Plattencache noetig.
+cache deny all
+forwarded_for delete
+request_header_access X-Forwarded-For deny all
+request_header_access Via deny all
+
+# Journal statt eigener Datei: Rotation und Aufbewahrung macht systemd.
+access_log syslog:daemon:info
+coredump_dir /var/spool/squid
+EOF
+write_managed "/etc/systemd/system/coder-package-proxy.service" 644 - <<'EOF'
+[Unit]
+Description=Paket-Proxy für Workspaces (PyPI und Maven Central)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+RuntimeDirectory=squid
+ExecStart=/usr/sbin/squid -N -f /etc/coder-package-proxy.conf
+ExecReload=/usr/sbin/squid -k reconfigure -f /etc/coder-package-proxy.conf
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+ReadWritePaths=/var/log/squid /var/spool/squid /run/squid
+
+[Install]
+WantedBy=multi-user.target
+EOF
+write_managed "/etc/systemd/system/coder-package-relay.socket" 644 - <<'EOF'
+[Unit]
+Description=Paket-Proxy-Zugang für Workspaces ohne Docker-Netz
+
+[Socket]
+ListenStream=/run/coder-package-relay/proxy.sock
+DirectoryMode=0755
+SocketMode=0666
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+EOF
+write_managed "/etc/systemd/system/coder-package-relay.service" 644 - <<'EOF'
+[Unit]
+Description=Durchgang der Workspaces zum lokalen Paket-Proxy
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=256 127.0.0.1:3128
+LimitNOFILE=8192
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+EOF
+systemctl daemon-reload
+systemctl enable --now coder-package-proxy.service > /dev/null 2>&1
+systemctl reload-or-restart coder-package-proxy.service > /dev/null 2>&1
+systemctl enable --now coder-package-relay.socket > /dev/null 2>&1
+for _ in {1..10}; do
+  ss -ltnH 'sport = :3128' | grep -q '127\.0\.0\.1:3128' && break
+  sleep 1
+done
+if [ -S /run/coder-package-relay/proxy.sock ] &&
+   [ "$(stat -c '%a:%u:%g' /run/coder-package-relay)" = "755:0:0" ] &&
+   [ "$(stat -c '%a:%u:%g' /run/coder-package-relay/proxy.sock)" = "666:0:0" ] &&
+   ss -ltnH 'sport = :3128' | grep -q '127\.0\.0\.1:3128'; then
+  ok "Paket-Proxy (PyPI, Maven) lauscht nur lokal und ist per Socket erreichbar"
+else
+  fail "Paket-Proxy nicht bereit – coder-package-proxy.service und coder-package-relay.socket prüfen"
+fi
+# Gegenprobe ohne Internet: eine fremde Domain muss 403 erhalten. Über
+# HTTP, weil curl bei abgelehntem CONNECT keinen Statuscode liefert.
+if curl -sS -x http://127.0.0.1:3128 --max-time 8 -o /dev/null -w '%{http_code}' http://example.com/ 2>/dev/null | grep -qx '403'; then
+  ok "Paket-Proxy weist fremde Ziele ab (example.com → 403)"
+else
+  fail "Paket-Proxy lässt example.com nicht sicher abweisen – /etc/coder-package-proxy.conf prüfen"
+fi
 for _net in 10.0.0.0/8 192.168.0.0/16; do
   if iptables -C DOCKER-USER -d "${_net}" -j DROP 2>/dev/null; then
     ok "DOCKER-USER sperrt Container-Zugriff nach ${_net}"

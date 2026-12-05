@@ -97,6 +97,15 @@ die konfigurierte Coder-URL per `curl` prüfen. Auf dem Testhost muss
 die [Test-Access-URL](AGENTEN.md#31-hetzner-zugang-für-den-agenten)
 erreichbar sein. Bei Problemen nur im Schulnetz auch B1/B6 prüfen.
 
+Bleibt der Agent „connecting“ und antworten App-Ports mit 502 oder
+Timeout, obwohl der Container läuft: im Container `ip -brief addr`
+prüfen. Gibt es nur `lo`, hält Tailscale das Netz für „down“ und baut
+keine DERP-Verbindung auf (Agent-Log: `skipped sending node; no
+PreferredDERP`). `network_mode = "none"` ist deshalb untauglich; das
+interne Bridge-Netz ohne Default-Route liefert die nötige Adresse.
+Direkter Zugriff auf `127.0.0.1:<port>` im Container beweist nur, dass
+die Anwendung läuft, nicht dass Coder sie erreicht.
+
 Bei `Could not resolve host`: `/etc/resolv.conf` und Auflösung im
 betroffenen Container prüfen. `resolvectl status` zeigt die
 Schul-Resolver. Diese als `dns` in die vorhandene Docker-Konfiguration

@@ -15,8 +15,22 @@ dauerhaft für Unterrichts-Templates.
 - Gemeinsames Netz mit Stack-PostgreSQL. Geräte oder GPU nur mit
   dokumentiertem Unterrichtsgrund.
 
-Erlaubt: eigene Bridge-Netze und Workspace-Volumes. CPU- und RAM-Limits
-sind Pflicht; die Werte stehen in der jeweiligen `main.tf`.
+Erlaubt: eigene, interne Bridge-Netze (`internal = true`, kein
+Default-Gateway, kein Internet) und Workspace-Volumes. Unterrichts-Templates
+binden `/run/coder-workspace-relay` und `/run/coder-package-relay` lesend
+ein; die Sockets erreichen nur Coder und den lokalen Paket-Proxy.
+Der Paket-Proxy lässt ausschließlich PyPI und Maven Central durch;
+`HTTP(S)_PROXY` zeigt auf den lokalen Socat vor dem Socket.
+
+`network_mode = "none"` ist für Coder-Workspaces unbrauchbar: Tailscale
+wertet das Netz als „down“, solange keine Nicht-Loopback-Adresse existiert
+(`AnyInterfaceUp`), baut dann keine DERP-Verbindung auf, und coderd erreicht
+den Agenten nicht. Editor, Terminal und Apps bleiben unerreichbar. Das
+interne Bridge-Netz liefert die nötige Adresse, aber weder Route noch DNS
+nach außen.
+
+CPU- und RAM-Limits sind Pflicht; die Werte stehen in der jeweiligen
+`main.tf`.
 
 ## Abnahme pro Template
 

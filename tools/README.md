@@ -95,3 +95,18 @@ Build. `--from-json` liest offline `workspaces.json` und
 
 Voraussetzungen: `coder`, `curl`, `jq`, passender CLI-Login oder
 `CODER_URL` und `CODER_SESSION_TOKEN`.
+
+## Rollout-Vorabprüfung
+
+Vor dem Aktivieren neuer Template-Versionen auf dem Coder-Host als root:
+
+```bash
+DOMAIN_CODER=coder.ghse-unterricht.de ./tools/check-workspace-connectivity.sh
+```
+
+Das Skript prüft beide Relay-Sockets samt Rechten, dass Squid nur auf
+`127.0.0.1:3128` lauscht, das abgeschaltete KI-Gateway sowie echte
+Anfragen: Coder über den Relay-Socket, PyPI und Maven Central über den
+Paket-Proxy, und die Abweisung von `example.com` und
+`api.openai.com` mit 403. Es verändert nichts und beendet sich mit
+Exit 1, solange ein Punkt fehlt. Erst danach Templates pushen.

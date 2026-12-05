@@ -15,8 +15,9 @@ oder eine `600`-Datei außerhalb des Repos. Diagnoseausgaben zum Teilen:
 ## 3.1 Hetzner: Zugang für den Agenten
 
 Für Workspace-Tests muss der Agent im Workspace die Test-Instanz erreichen.
-Ergänze im **Teststack** beim Dienst `coder` den Port und ersetze in
-der vorhandenen `environment`-Liste nur `CODER_ACCESS_URL`:
+Für Templates mit Docker-Bridge-Netz ergänze im **Teststack** beim Dienst
+`coder` den Port und ersetze in der vorhandenen `environment`-Liste nur
+`CODER_ACCESS_URL`:
 
 ```yaml
 ports:
@@ -47,6 +48,18 @@ separaten Testsession arbeiten, z. B. über ein eigenes `CODER_CONFIG_DIR`.
 Der Agent kann sich per Root-SSH selbst einen kurzlebigen Test-Token
 beschaffen. Test-Workspaces mit `--stop-after 1h` anlegen, danach
 Workspaces löschen, Test-Token widerrufen und Tunnel schließen.
+
+Für [netzlose Workspaces](OPERATIONS.md#13-unterrichts-workspaces-ohne-internetzugang)
+läuft der Agent über den Unix-Socket zu Caddy. Dafür einen
+HTTPS-Testhostnamen und ein im Test-Workspace vertrauenswürdiges
+Zertifikat verwenden (auf dem Testhost genügt ACME-Staging, wenn die
+Staging-Wurzel im Test-Image liegt). Der direkte HTTP-Zugang über
+`172.17.0.1` gilt hier nicht. Das Workspace-Netz muss eine
+Nicht-Loopback-Adresse haben (internes Bridge-Netz ohne Default-Route);
+mit `network_mode = "none"` meldet Tailscale das Netz als „down“ und der
+Agent verbindet nie. Paketinstallation testet man über den zweiten
+Socket `/run/coder-package-relay/proxy.sock`; ohne ihn startet der
+Workspace weiterhin, nur `pip` und `mvn` bleiben offline.
 
 ## 3.2 Schulserver: Deploy-Konto
 

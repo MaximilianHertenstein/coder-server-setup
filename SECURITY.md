@@ -89,6 +89,20 @@ für Nutzer bleibt erforderlich.
   `10.0.0.0/8` und `192.168.0.0/16`. Internet und Docker-Netze bleiben
   erreichbar. Die [OIDC-Ausnahme](OPERATIONS.md#3-iserv-oidc) gilt nur
   fürs Compose-Netz. Die Compose-Netze verwenden kein IPv6.
+- Unterrichts-Workspaces erreichen ausschließlich Coder und den lokalen
+  Paket-Proxy. Die Vorbereitung für Python und Java verwendet je Workspace
+  ein eigenes internes Docker-Bridge-Netz (`internal = true`) ohne
+  Default-Gateway und ohne Internet und bindet als Host-Pfade nur
+  `/run/coder-workspace-relay` und `/run/coder-package-relay` lesend ein.
+  Der Coder-Socket leitet fest zu Caddy auf `127.0.0.1:443` weiter; TLS
+  wird mit dem regulären Coder-Hostnamen geprüft. Der Paket-Socket führt
+  zu Squid auf `127.0.0.1:3128`, der ausschließlich PyPI und Maven Central
+  durchlässt und alles andere mit 403 abweist. Workspace-Apps laufen lokal
+  und sind über Coder erreichbar.
+- `network_mode = "none"` ist kein Ersatz dafür: Tailscale hält das Netz
+  ohne Nicht-Loopback-Adresse für „down“, baut keine DERP-Verbindung auf,
+  und coderd erreicht den Agenten nicht. Das interne Bridge-Netz liefert
+  die Adresse, aber keine Route nach außen.
 - Docker-`ports:` können UFW umgehen. Neue lokale Dienste deshalb an
   `127.0.0.1` binden. Caddy ist der einzige öffentliche Listener.
   Grafana braucht keine UFW-Regel. Bei `IPV6=no` gilt die UFW-Policy
@@ -137,6 +151,8 @@ genau diese IP begrenzen.
 | Entscheidung | Regel |
 |---|---|
 | D-Agenten | Hetzner für Tests; beauftragter Zugriff auf Produktion per [Coder-CLI](AGENTEN.md#33-ci-und-coder-cli). Reguläre Releases über CI. |
+| D-Pakete | Workspaces installieren Pakete nur über den lokalen Allowlist-Proxy (`/run/coder-package-relay` → Squid `127.0.0.1:3128`). Erlaubt sind PyPI und Maven Central; alles andere wird abgewiesen. Kein allgemeines Internet, kein Cache für CONNECT-Tunnel. |
+| D-KI | KI-Coding-Agenten sind in allen Schul-Workspaces dauerhaft untersagt. `CODER_AI_GATEWAY_ENABLED=false` und `CODER_AI_GATEWAY_ALLOW_BYOK=false` sperren Coder Agents und eigene Schlüssel serverseitig ([Abschalten](OPERATIONS.md#14-ki-gateway-abschalten-und-prüfen)). Netzisolation begrenzt Cloud-Dienste, und der verwaltete Editor verwendet vorinstallierte Erweiterungen. Solange Nutzer beliebigen Code ausführen können, bleibt lokal ausführbare KI möglich. Bei [Klassenarbeiten](OPERATIONS.md#12-klassenarbeiten-ohne-ki) auch den Prüfungsrechner und die Ausführungswege absichern. |
 | D-OIDC | [IServ](OPERATIONS.md#3-iserv-oidc) mit E-Mail-Verifikation und lokaler Passwort-Anmeldung. |
 | D-Offsite | [Backups](OPERATIONS.md#8-backup) separat vom Host und verschlüsselt ablegen; Umsetzung offen. |
 | D-Update-Fenster, D-Reboot-Fenster | [Wartungsfenster](OPERATIONS.md#7-wartung) und [Nachtplan](OPERATIONS.md#9-automatische-aufgaben). |
