@@ -2,7 +2,7 @@
 # Kopie anlegen mit:  cp setup.conf.example setup.conf  (setup.conf ist gitignored)
 #
 # Vorrang: Umgebungsvariable (aktueller Lauf) > setup.conf > eingebauter Default.
-# Gelesen werden NUR diese vier Schlüssel; Syntax: SCHLUESSEL=Wert, Kommentare
+# Gelesen werden NUR diese sechs Schlüssel; Syntax: SCHLUESSEL=Wert, Kommentare
 # mit #, keine Anführungszeichen, kein führendes Leerzeichen nach dem "=".
 #
 # Domain des Coder-Servers (Default: coder.ghse-unterricht.de):
@@ -19,3 +19,9 @@
 # ein Tippfehler sperrt sonst die gemeinsame Quell-IP). Nur Admin-Plätze
 # eintragen, nicht das ganze Schülernetz. Default: 127.0.0.1/8 ::1
 #FAIL2BAN_IGNORE_IP=127.0.0.1/8 ::1
+#
+# Docker-Adresspool für die internen Workspace-Netze. Jeder laufende
+# Workspace bekommt ein /24; 10.201.0.0/16 mit /24 ergibt 256 Netze.
+# Der Bereich darf nicht im Schulnetz liegen. Defaults:
+#DOCKER_ADDRESS_POOL_BASE=10.201.0.0/16
+#DOCKER_ADDRESS_POOL_SIZE=24

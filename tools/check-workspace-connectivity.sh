@@ -1,8 +1,16 @@
 #!/bin/bash
 # Vorabprüfung vor dem Template-Rollout, auf dem Coder-Host als root.
 # Prüft beide Relay-Sockets, die Paket-Proxy-Allowlist und das
-# abgeschaltete KI-Gateway. Verändert nichts und legt nichts dauerhaft an.
+# abgeschaltete KI-Gateway. Verändert nichts dauerhaft und legt nichts
+# dauerhaft an.
 set -uo pipefail
+
+# docker exec, die Socket-Rechte und der Adresspool brauchen root. Ohne diese
+# Prüfung scheitert nur der KI-Gateway-Test und sieht wie ein echter Fehler aus.
+if [ "$(id -u)" -ne 0 ]; then
+  echo "FEHLER: Bitte als root ausführen: sudo env DOMAIN_CODER=... $0" >&2
+  exit 1
+fi
 
 FAIL=0
 pass() { echo "PASS: $1"; }
@@ -19,8 +27,12 @@ PORT_PAKET=${PORT_PAKET:-15999}
 
 WORK=$(mktemp -d)
 pids=()
+preflight_net=""
 cleanup() {
   for pid in "${pids[@]:-}"; do kill "$pid" 2>/dev/null || true; done
+  if [ -n "${preflight_net}" ]; then
+    docker network rm "${preflight_net}" > /dev/null 2>&1 || true
+  fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -50,9 +62,35 @@ else
   fail "Paket-Proxy lauscht nicht ausschließlich auf 127.0.0.1:3128"
 fi
 
+# --- Docker-Adresspool -----------------------------------------------------
+# Jeder laufende v3-Workspace bekommt ein eigenes /24. Ohne einen großen
+# default-address-pools-Pool scheitert der Start nach wenigen Workspaces.
+if ! command -v jq > /dev/null 2>&1; then
+  fail "jq fehlt; Docker-Adresspool kann nicht geprüft werden"
+elif jq -e '.["default-address-pools"] | type == "array" and length > 0' \
+    /etc/docker/daemon.json > /dev/null 2>&1; then
+  pass "Docker-Adresspool für Workspace-Netze ist konfiguriert"
+else
+  fail "Docker-Adresspool fehlt: /etc/docker/daemon.json braucht default-address-pools"
+fi
+
+preflight_net="coder-preflight-$$-${RANDOM}"
+if docker network create "${preflight_net}" > /dev/null 2> "${WORK}/net.err"; then
+  subnet=$(docker network inspect "${preflight_net}" \
+    --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)
+  if docker network rm "${preflight_net}" > /dev/null 2>&1; then
+    preflight_net=""
+  fi
+  pass "Docker kann ein Workspace-Netz anlegen (${subnet:-Subnetz unbekannt})"
+else
+  fail "Docker kann kein Workspace-Netz anlegen: $(tr '\n' ' ' < "${WORK}/net.err")"
+  preflight_net=""
+fi
+
 # --- KI-Gateway aus --------------------------------------------------------
-env_aus=$(docker exec "$CODER_CONTAINER" printenv CODER_AI_GATEWAY_ENABLED CODER_AI_GATEWAY_ALLOW_BYOK 2>/dev/null || true)
-if [ "$(printf '%s\n' "$env_aus" | grep -cx 'false')" -eq 2 ]; then
+if ! env_aus=$(docker exec "$CODER_CONTAINER" printenv CODER_AI_GATEWAY_ENABLED CODER_AI_GATEWAY_ALLOW_BYOK 2>&1); then
+  fail "Coder-Container '${CODER_CONTAINER}' nicht lesbar: ${env_aus}"
+elif [ "$(printf '%s\n' "$env_aus" | grep -cx 'false')" -eq 2 ]; then
   pass "KI-Gateway und BYOK sind im Coder-Container aus"
 else
   fail "KI-Gateway oder BYOK ist nicht aus: ${env_aus:-keine Ausgabe}"

@@ -93,7 +93,7 @@ trap setup_cleanup EXIT
 # Ohne sie würde ein späterer Re-Run ohne "sudo env ..." die Defaults zurück-
 # setzen – z.B. die Admin-IP aus fail2ban ignorip. Vorrang:
 #   Umgebungsvariable (aktueller Lauf) > setup.conf > eingebauter Default.
-# Nur die vier freigegebenen Schlüssel werden gelesen, alles andere (auch
+# Nur die freigegebenen Schlüssel werden gelesen, alles andere (auch
 # Syntaxfehler) überschreibt nichts und bricht den Lauf nicht ab; danach
 # bricht die Domain-Prüfung bei ungültigem DOMAIN_CODER hart ab.
 if [ -f "${SETUP_DIR}/setup.conf" ]; then
@@ -112,11 +112,14 @@ if [ -f "${SETUP_DIR}/setup.conf" ]; then
       ACME_EMAIL)         [ -n "${ACME_EMAIL+x}" ] || ACME_EMAIL="${_sv}" ;;
       ACME_CA)            [ -n "${ACME_CA+x}" ] || ACME_CA="${_sv}" ;;
       FAIL2BAN_IGNORE_IP) [ -n "${FAIL2BAN_IGNORE_IP+x}" ] || FAIL2BAN_IGNORE_IP="${_sv}" ;;
+      DOCKER_ADDRESS_POOL_BASE) [ -n "${DOCKER_ADDRESS_POOL_BASE+x}" ] || DOCKER_ADDRESS_POOL_BASE="${_sv}" ;;
+      DOCKER_ADDRESS_POOL_SIZE) [ -n "${DOCKER_ADDRESS_POOL_SIZE+x}" ] || DOCKER_ADDRESS_POOL_SIZE="${_sv}" ;;
     esac
   done < "${SETUP_DIR}/setup.conf"
 fi
 # ":=" setzt den Default nur, wenn die Variable noch nicht (von außen oder
-# über setup.conf) gesetzt wurde. Nur DOMAIN_CODER hat einen Default.
+# über setup.conf) gesetzt wurde. Die Adresspool-Defaults folgen beim
+# Docker-Abschnitt.
 : "${DOMAIN_CODER:=coder.ghse-unterricht.de}"
 # Domain hart prüfen, bevor sie in Caddyfile/Compose wandert: Leerzeichen,
 # Anführungszeichen, \r oder Grossbuchstaben würden die Konfiguration oder
@@ -413,7 +416,7 @@ apt_install() {
     -o Dpkg::Options::=--force-confold "$@"
 }
 retry3 apt-get update
-apt_install ca-certificates curl gnupg openssl cron logrotate socat
+apt_install ca-certificates curl gnupg openssl cron logrotate socat jq
 # C/QEMU: Proxmox-vzdump/PBS braucht den Qemu-Gastagenten für Freeze/
 # Quiesce beim VM-Backup. Nur installieren, wenn die VM den virtio-Serial-
 # Channel wirklich hat – ohne Kanal startet qemu-ga fehl und hinterlässt
@@ -454,16 +457,23 @@ apt_install --no-upgrade docker-ce docker-ce-cli containerd.io docker-buildx-plu
 # eine projektweite compose-"logging:"-Anker-Datei deckte nur die eigenen
 # Container ab, nicht z.B. "docker run"-Experimente oder spätere Projekte
 # (Anker entfernt; daemon.json ist die einzige Quelle).
-# Deshalb hier die daemon-weite Vorgabe – und KEINE Fremdkonfiguration anfassen: eine
-# vorhandene daemon.json ohne unsere Log-Schlüssel wird weder überschrieben
-# (insecure-registries, live-restore, mirrors gingen verloren) noch still
-# gemergt (kein jq/python3 als Abhängigkeit), sondern der Lauf bricht mit
-# Reparaturanleitung ab. Fremddatei MIT den Schlüsseln: in Ruhe lassen.
+# Deshalb hier die daemon-weite Vorgabe – und KEINE Fremdkonfiguration anfassen:
+# eine vorhandene daemon.json ohne unsere Log-Schlüssel wird nicht
+# überschrieben, sondern der Lauf bricht mit Reparaturanleitung ab. Fremde
+# Schlüssel bleiben erhalten; der Adresspool wird mit jq ergänzt.
+#
+# Jeder laufende v3-Workspace bekommt ein eigenes internes Docker-Netz. Der
+# Docker-Standardpool reicht nur für wenige Netze und ist nach etwa 15
+# Workspaces erschöpft ("all predefined address pools have been fully
+# subnetted"). Deshalb ein eigenes /16, aus dem Docker /24er vergibt:
+# 256 Workspace-Netze. 10.201.0.0/16 darf nicht im Schulnetz liegen.
+: "${DOCKER_ADDRESS_POOL_BASE:=10.201.0.0/16}"
+: "${DOCKER_ADDRESS_POOL_SIZE:=24}"
 DAEMON_JSON="/etc/docker/daemon.json"
 DOCKER_DAEMON_CHANGED=0
 if [ -f "${DAEMON_JSON}" ]; then
   if grep -q '"max-size"' "${DAEMON_JSON}" && grep -q '"max-file"' "${DAEMON_JSON}"; then
-    echo "daemon.json vorhanden und enthält bereits max-size/max-file – wird nicht überschrieben."
+    echo "daemon.json vorhanden und enthält bereits max-size/max-file – Log-Schlüssel bleiben, Adresspool wird geprüft."
   else
     echo "Fehler: ${DAEMON_JSON} existiert, enthält aber kein Log-Limit (max-size/max-file)." >&2
     echo "Das Setup schreibt fremde Docker-Konfigurationen nicht um und kann sie ohne jq nicht mergen." >&2
@@ -486,6 +496,55 @@ EOF
   chmod 644 "${DAEMON_JSON}"
   DOCKER_DAEMON_CHANGED=1
 fi
+
+# Adresspool validieren und ergänzen. Jeder laufende Workspace braucht ein
+# eigenes /24; der Docker-Standardpool ist dafür zu klein.
+pool_prefix="${DOCKER_ADDRESS_POOL_BASE#*/}"
+if ! [[ "${DOCKER_ADDRESS_POOL_BASE}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|[12][0-9]|3[0-2])$ ]] \
+   || ! [[ "${DOCKER_ADDRESS_POOL_SIZE}" =~ ^[0-9]{1,2}$ ]] \
+   || [ "${DOCKER_ADDRESS_POOL_SIZE}" -lt "${pool_prefix}" ] \
+   || [ "${DOCKER_ADDRESS_POOL_SIZE}" -gt 32 ]; then
+  echo "Fehler: DOCKER_ADDRESS_POOL_BASE/SIZE ungültig ('${DOCKER_ADDRESS_POOL_BASE}' / '${DOCKER_ADDRESS_POOL_SIZE}')." >&2
+  exit 1
+fi
+for pool_octet in ${DOCKER_ADDRESS_POOL_BASE%/*}; do
+  pool_octet="${pool_octet//./ }"
+  for o in ${pool_octet}; do
+    if [ "${o}" -gt 255 ]; then
+      echo "Fehler: DOCKER_ADDRESS_POOL_BASE enthält ein Oktett > 255: ${DOCKER_ADDRESS_POOL_BASE}" >&2
+      exit 1
+    fi
+  done
+done
+pool_bits=$(( DOCKER_ADDRESS_POOL_SIZE - pool_prefix ))
+if [ "${pool_bits}" -lt 7 ]; then
+  echo "Fehler: Adresspool bietet nur $((1 << pool_bits)) Netze; mindestens 128 für einen vollen Kurssatz nötig." >&2
+  exit 1
+fi
+if ! command -v jq > /dev/null 2>&1; then
+  echo "Fehler: jq fehlt, daemon.json kann nicht sicher ergänzt werden." >&2
+  exit 1
+fi
+if ! jq empty "${DAEMON_JSON}" > /dev/null 2>&1; then
+  echo "Fehler: ${DAEMON_JSON} ist kein gültiges JSON." >&2
+  exit 1
+fi
+if ! jq -e '.["default-address-pools"] | type == "array" and length > 0' \
+    "${DAEMON_JSON}" > /dev/null 2>&1; then
+  pool_tmp=$(mktemp)
+  if ! jq --arg base "${DOCKER_ADDRESS_POOL_BASE}" \
+      --argjson size "${DOCKER_ADDRESS_POOL_SIZE}" \
+      '. + {"default-address-pools":[{"base": $base, "size": $size}]}' \
+      "${DAEMON_JSON}" > "${pool_tmp}"; then
+    rm -f "${pool_tmp}"
+    echo "Fehler: Adresspool konnte nicht in ${DAEMON_JSON} ergänzt werden." >&2
+    exit 1
+  fi
+  install -m 0644 "${pool_tmp}" "${DAEMON_JSON}"
+  rm -f "${pool_tmp}"
+  DOCKER_DAEMON_CHANGED=1
+  echo "Docker-Adresspool ergänzt: ${DOCKER_ADDRESS_POOL_BASE} mit /${DOCKER_ADDRESS_POOL_SIZE} ($((1 << pool_bits)) Netze)."
+fi
 # Die Optionen liest der Daemon nur beim Start. Neu starten nur, wenn WIR die
 # Datei gerade geschrieben haben – und nur, wenn GAR KEINE Container laufen
 # (auch fremde Dienste hängen am Daemon). Läuft schon etwas, ist das
@@ -494,10 +553,10 @@ fi
 # hinzunehmen.
 if [ "${DOCKER_DAEMON_CHANGED}" -eq 1 ]; then
   if [ -n "$(docker ps -q 2>/dev/null || true)" ]; then
-    warn "daemon.json geschrieben, aber es laufen Container – Docker wird NICHT neu gestartet. Log-Limit greift erst nach 'sudo systemctl restart docker' (C2)"
+    warn "daemon.json geändert (Log-Limit/Adresspool), aber es laufen Container – Docker wird NICHT neu gestartet. Wirksam erst nach 'sudo systemctl restart docker'."
   else
     systemctl restart docker
-    echo "Docker-Daemon neu gestartet – Log-Limit (10m x 3) gilt ab jetzt."
+    echo "Docker-Daemon neu gestartet – Log-Limit und Adresspool gelten ab jetzt."
   fi
 fi
 

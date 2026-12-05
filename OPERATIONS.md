@@ -13,7 +13,7 @@ abweichende Dateien atomar. Dauerhafte Änderungen gehören ins Repo
 oder in ein dafür vorgesehenes eigenes Drop-in.
 
 Vorrang: Umgebung beim Aufruf → `setup.conf` → Skript-Defaults.
-`setup.conf.example` nennt die vier erlaubten Schlüssel. `ACME_EMAIL`
+`setup.conf.example` nennt die sechs erlaubten Schlüssel. `ACME_EMAIL`
 ist Pflicht, `DOMAIN_CODER` hat den Schulserver als Default.
 Versionen und `CODER_ALLOW_DOWNGRADE` werden nur per Umgebung gesetzt.
 Eigene Werte nach `sudo` übergeben, z. B.:
@@ -337,9 +337,22 @@ sein. Die Templates brauchen ihre unveränderlichen `v3`-Images.
 **Reihenfolge ist zwingend:** Die CI promotet jedes geänderte Template
 sofort zur aktiven Version. Ein Workspace ohne Coder-Relay-Socket
 startet nicht. Also erst Setup auf dem Schulserver, dann
-`tools/check-workspace-connectivity.sh` (beide Sockets, PyPI/Maven,
-Ablehnung von KI-Diensten), dann Repo pushen.
+`tools/check-workspace-connectivity.sh` (beide Sockets, Docker-Adresspool,
+PyPI/Maven, Ablehnung von KI-Diensten), dann Repo pushen.
 Die bisherigen Template-Versionen bleiben bis dahin aktiv.
+
+Jeder laufende v3-Workspace bekommt ein eigenes internes Docker-Netz.
+Der Docker-Standardpool ist nach etwa 15 Netzen erschöpft; dann bricht
+der Workspace-Start mit „all predefined address pools have been fully
+subnetted“ ab. Das Setup ergänzt deshalb `default-address-pools` in
+`/etc/docker/daemon.json` (Standard `10.201.0.0/16`, `/24` pro Workspace,
+256 Netze). Damit die Änderung greift, muss Docker einmal neu starten:
+`sudo systemctl restart docker`; Coder, Postgres und Caddy kommen über
+ihre Restart-Policies zurück. Danach mit `docker ps` und
+`curl -fsS https://${DOMAIN_CODER}/healthz` prüfen. Der Bereich darf
+nicht im Schulnetz liegen; bei Konflikt `DOCKER_ADDRESS_POOL_BASE`
+in `setup.conf` oder als Umgebungsvariable setzen (z. B.
+`10.202.0.0/16`).
 
 Je Template zunächst einen Test-Workspace starten. Editor,
 Dateibrowser, Unterrichtscode und private App-Ports prüfen. Im

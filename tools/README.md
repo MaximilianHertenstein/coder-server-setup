@@ -101,12 +101,24 @@ Voraussetzungen: `coder`, `curl`, `jq`, passender CLI-Login oder
 Vor dem Aktivieren neuer Template-Versionen auf dem Coder-Host als root:
 
 ```bash
-DOMAIN_CODER=coder.ghse-unterricht.de ./tools/check-workspace-connectivity.sh
+sudo env DOMAIN_CODER=coder.ghse-unterricht.de ./tools/check-workspace-connectivity.sh
 ```
 
 Das Skript prüft beide Relay-Sockets samt Rechten, dass Squid nur auf
-`127.0.0.1:3128` lauscht, das abgeschaltete KI-Gateway sowie echte
-Anfragen: Coder über den Relay-Socket, PyPI und Maven Central über den
+`127.0.0.1:3128` lauscht, den Docker-Adresspool und ein echtes
+Workspace-Netz, das abgeschaltete KI-Gateway sowie echte Anfragen:
+Coder über den Relay-Socket, PyPI und Maven Central über den
 Paket-Proxy, und die Abweisung von `example.com` und
-`api.openai.com` mit 403. Es verändert nichts und beendet sich mit
-Exit 1, solange ein Punkt fehlt. Erst danach Templates pushen.
+`api.openai.com` mit 403. Es legt für die Pool-Prüfung nur ein
+temporäres Docker-Netz an und entfernt es wieder; sonst verändert es
+nichts. Es beendet sich mit Exit 1, solange ein Punkt fehlt. Erst danach
+Templates pushen.
+
+Der Adresspool ist Pflicht: Jeder laufende v3-Workspace bekommt ein
+eigenes internes Docker-Netz. Der Docker-Standardpool reicht nur für
+etwa 15 Netze; danach scheitert der Start mit „all predefined address
+pools have been fully subnetted“. Das Setup legt deshalb
+`default-address-pools` in `/etc/docker/daemon.json` an (Standard
+`10.201.0.0/16`, `/24` pro Workspace = 256 Netze). Die Änderung wird
+erst nach `sudo systemctl restart docker` wirksam; laufende Container
+werden dabei kurz gestoppt.

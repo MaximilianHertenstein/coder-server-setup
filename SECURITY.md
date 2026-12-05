@@ -90,10 +90,13 @@ für Nutzer bleibt erforderlich.
   erreichbar. Die [OIDC-Ausnahme](OPERATIONS.md#3-iserv-oidc) gilt nur
   fürs Compose-Netz. Die Compose-Netze verwenden kein IPv6.
 - Unterrichts-Workspaces erreichen ausschließlich Coder und den lokalen
-  Paket-Proxy. Die Vorbereitung für Python und Java verwendet je Workspace
-  ein eigenes internes Docker-Bridge-Netz (`internal = true`) ohne
-  Default-Gateway und ohne Internet und bindet als Host-Pfade nur
-  `/run/coder-workspace-relay` und `/run/coder-package-relay` lesend ein.
+  Paket-Proxy. Jeder Workspace verwendet ein eigenes internes
+  Docker-Bridge-Netz (`internal = true`) ohne Default-Gateway und ohne
+  Internet und bindet als Host-Pfade nur `/run/coder-workspace-relay` und
+  `/run/coder-package-relay` lesend ein. Der Host reserviert dafür einen
+  eigenen Docker-Adresspool (`default-address-pools`, Standard
+  `10.201.0.0/16` mit `/24` pro Workspace); der Docker-Standardpool reicht
+  nur für wenige Netze. Der Bereich darf nicht im Schulnetz liegen.
   Der Coder-Socket leitet fest zu Caddy auf `127.0.0.1:443` weiter; TLS
   wird mit dem regulären Coder-Hostnamen geprüft. Der Paket-Socket führt
   zu Squid auf `127.0.0.1:3128`, der ausschließlich PyPI und Maven Central
