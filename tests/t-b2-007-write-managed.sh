@@ -67,7 +67,7 @@ grep -qF 'SSHD_DROPIN="/etc/ssh/sshd_config.d/01-coder.conf"' "${SETUP}" \
 # 2.1: die Wartungsskripte kommen ueber eine Schleife (inkl. bash -n),
 # nicht ueber Einzel-Aufrufe oder install(1).
 grep -qF 'for _src in "${SETUP_DIR}"/scripts/*.sh' "${SETUP}" \
-  && grep -qF 'write_managed "/opt/coder/${_src_base}" 755 "${_src_base}"' "${SETUP}" \
+  && grep -qF 'write_managed "/opt/coder/${_src_base}" 755' "${SETUP}" \
   && pass "scripts/*.sh werden per write_managed-Schleife geschrieben" \
   || fail "write_managed-Schleife fuer scripts/*.sh fehlt"
 if grep -qF 'install -m 755 -t /opt/coder' "${SETUP}"; then
@@ -163,7 +163,7 @@ T="${WORK}/probe.conf"
 
 # (a) erster Schreibvorgang: Ziel entsteht mit gefordertem Modus.
 rm -f "${T}"
-write_managed "${T}" 600 - <<'WMEOF'
+write_managed "${T}" 600 <<'WMEOF'
 a=1
 WMEOF
 I1=$(stat -c %i "${T}")
@@ -175,7 +175,7 @@ else
 fi
 
 # (a) identischer Inhalt: Inode bleibt, Modus wird nachgezogen.
-write_managed "${T}" 644 - <<'WMEOF'
+write_managed "${T}" 644 <<'WMEOF'
 a=1
 WMEOF
 I2=$(stat -c %i "${T}")
@@ -192,7 +192,7 @@ else
 fi
 
 # (b) anderer Inhalt -> atomarer Ersatz.
-write_managed "${T}" 600 - <<'WMEOF'
+write_managed "${T}" 600 <<'WMEOF'
 b=2
 WMEOF
 if [ "$(cat "${T}")" = "b=2" ] && [ "$(stat -c %a "${T}")" = "600" ]; then
@@ -205,7 +205,7 @@ fi
 SH="${WORK}/bad.sh"
 printf 'if true\n' > "${SH}"
 RC=0
-write_managed "${SH}" 755 - <<'WMEOF' || RC=$?
+write_managed "${SH}" 755 <<'WMEOF' || RC=$?
 if true
 WMEOF
 if [ "${RC}" -ne 0 ]; then
@@ -232,7 +232,7 @@ fi
 # (d) fehlschlagender Validierer -> return 1, Live-Datei unangetastet.
 bad_validator() { return 1; }
 RC=0
-write_managed "${T}" 600 - bad_validator <<'WMEOF' || RC=$?
+write_managed "${T}" 600 bad_validator <<'WMEOF' || RC=$?
 x=1
 WMEOF
 if [ "${RC}" -ne 0 ]; then

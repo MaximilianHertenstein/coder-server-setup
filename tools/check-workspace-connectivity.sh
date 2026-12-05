@@ -21,14 +21,15 @@ CODER_CONTAINER=${CODER_CONTAINER:-coder}
 PYPI_TEST=${PYPI_TEST:-https://pypi.org/simple/}
 MAVEN_TEST=${MAVEN_TEST:-https://repo.maven.apache.org/maven2/}
 SOCAT=${SOCAT:-/usr/bin/socat}
-PORT_CODER=${PORT_CODER:-15998}
 PORT_PAKET=${PORT_PAKET:-15999}
 
 WORK=$(mktemp -d)
-pids=()
+relay_pid=""
 preflight_net=""
 cleanup() {
-  for pid in "${pids[@]:-}"; do kill "$pid" 2>/dev/null || true; done
+  if [ -n "${relay_pid}" ]; then
+    kill "${relay_pid}" 2>/dev/null || true
+  fi
   if [ -n "${preflight_net}" ]; then
     docker network rm "${preflight_net}" > /dev/null 2>&1 || true
   fi
@@ -54,8 +55,8 @@ for paar in \
 done
 
 # --- Squid nur lokal -------------------------------------------------------
-if ss -ltnH 'sport = :3128' 2>/dev/null | grep -q '127\.0\.0\.1:3128' \
-    && ! ss -ltnH 'sport = :3128' 2>/dev/null | grep -qE '0\.0\.0\.0:3128|\*:3128|\[::\]:3128'; then
+if ss -ltnH 'sport = :3128' | awk '$4 == "127.0.0.1:3128" {local_seen=1}
+    $4 != "127.0.0.1:3128" {other_seen=1} END {exit !(local_seen && !other_seen)}'; then
   pass "Paket-Proxy lauscht nur auf 127.0.0.1:3128"
 else
   fail "Paket-Proxy lauscht nicht ausschließlich auf 127.0.0.1:3128"
@@ -64,37 +65,41 @@ fi
 # --- Docker-Adresspool -----------------------------------------------------
 # Jeder laufende v3-Workspace bekommt ein eigenes /24. Ohne einen großen
 # default-address-pools-Pool scheitert der Start nach wenigen Workspaces.
-pool_base=""
+pool_base="" pool_size=""
 if ! command -v jq > /dev/null 2>&1; then
   fail "jq fehlt; Docker-Adresspool kann nicht geprüft werden"
-elif jq -e '.["default-address-pools"] | type == "array" and length > 0' \
-    /etc/docker/daemon.json > /dev/null 2>&1; then
-  pool_base=$(jq -r '.["default-address-pools"][0].base // empty' /etc/docker/daemon.json 2>/dev/null || true)
-  pass "Docker-Adresspool für Workspace-Netze ist konfiguriert (${pool_base:-Basis unbekannt})"
+elif pool=$(jq -er '.["default-address-pools"]
+    | select(type == "array" and length == 1) | .[0]
+    | select((.base | type == "string" and length > 0) and (.size | type == "number"))
+    | [.base, .size] | @tsv' /etc/docker/daemon.json 2>/dev/null); then
+  IFS=$'\t' read -r pool_base pool_size <<< "$pool"
+  pass "Docker-Adresspool für Workspace-Netze ist konfiguriert (${pool_base})"
 else
-  fail "Docker-Adresspool fehlt: /etc/docker/daemon.json braucht default-address-pools"
+  fail "Docker-Adresspool fehlt oder ist ungültig: /etc/docker/daemon.json braucht genau einen default-address-pools-Eintrag"
 fi
 
 preflight_net="coder-preflight-$$-${RANDOM}"
-if docker network create "${preflight_net}" > /dev/null 2> "${WORK}/net.err"; then
+if docker network create --internal "${preflight_net}" > /dev/null 2> "${WORK}/net.err"; then
   subnet=$(docker network inspect "${preflight_net}" \
-    --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)
+    --format '{{(index .IPAM.Config 0).Subnet}}' 2>/dev/null || true)
   if docker network rm "${preflight_net}" > /dev/null 2>&1; then
     preflight_net=""
+  else
+    fail "Docker-Testnetz ${preflight_net} konnte nicht entfernt werden"
   fi
-  pass "Docker kann ein Workspace-Netz anlegen (${subnet:-Subnetz unbekannt})"
-  if [ -n "${pool_base}" ] && [ -n "${subnet}" ]; then
-    if ! command -v python3 > /dev/null 2>&1; then
-      fail "python3 fehlt; ob das Netz im konfigurierten Pool liegt, ist nicht prüfbar"
-    elif python3 -c 'import ipaddress, sys
-try:
-    raise SystemExit(0 if ipaddress.ip_network(sys.argv[1], strict=False).subnet_of(
-        ipaddress.ip_network(sys.argv[2], strict=False)) else 1)
-except ValueError:
-    raise SystemExit(2)' "${subnet}" "${pool_base}"; then
-      pass "Workspace-Netz ${subnet} liegt im konfigurierten Pool ${pool_base}"
+  if [ -z "${subnet}" ]; then
+    fail "Docker-Testnetz hat kein lesbares Subnetz"
+  elif [ -n "${pool_base}" ]; then
+    pass "Docker kann ein Workspace-Netz anlegen (${subnet})"
+    if python3 -c 'from ipaddress import IPv4Network
+import sys
+net, pool, size = sys.argv[1:]
+subnet = IPv4Network(net)
+sys.exit(not (subnet.subnet_of(IPv4Network(pool)) and subnet.prefixlen == int(size)))' \
+        "${subnet}" "${pool_base}" "${pool_size}"; then
+      pass "Workspace-Netz ${subnet} passt zum konfigurierten Pool ${pool_base} (/${pool_size})"
     else
-      fail "Workspace-Netz ${subnet} liegt NICHT im Pool ${pool_base} – Docker läuft noch mit alter Konfiguration; 'sudo systemctl restart docker' ausführen"
+      fail "Workspace-Netz ${subnet} passt nicht zum konfigurierten Pool ${pool_base} (/${pool_size}); Docker-Konfiguration und ausstehenden Neustart prüfen"
     fi
   fi
 else
@@ -135,52 +140,49 @@ else
   fail "KI-Gateway oder BYOK ist nicht aus: ${env_aus:-keine Ausgabe}"
 fi
 
-# --- Relay-Proben über temporäre TCP-Brücken -------------------------------
-if [ ! -x "$SOCAT" ]; then
-  fail "socat fehlt; Relay-Proben nicht möglich"
+# --- Relay-Proben ----------------------------------------------------------
+if [ "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "https://$DOMAIN/healthz" 2>/dev/null)" = 200 ]; then
+  pass "Coder /healthz erreichbar"
 else
-  "$SOCAT" "TCP4-LISTEN:${PORT_CODER},bind=127.0.0.1,reuseaddr,fork" \
-    "UNIX-CONNECT:/run/coder-workspace-relay/coder.sock" > "$WORK/coder.log" 2>&1 &
-  pids+=("$!")
+  fail "Coder /healthz nicht erreichbar"
+fi
+
+if curl -sS --max-time 10 --noproxy '*' --unix-socket /run/coder-workspace-relay/coder.sock \
+    -o /dev/null -w '%{http_code}' "https://$DOMAIN/healthz" 2>/dev/null | grep -qx 200; then
+  pass "Coder-Relay liefert HTTPS 200"
+else
+  fail "Coder-Relay liefert kein HTTPS 200"
+fi
+
+if [ ! -x "$SOCAT" ]; then
+  fail "socat fehlt; Paket-Relay nicht prüfbar"
+else
   "$SOCAT" "TCP4-LISTEN:${PORT_PAKET},bind=127.0.0.1,reuseaddr,fork" \
     "UNIX-CONNECT:/run/coder-package-relay/proxy.sock" > "$WORK/paket.log" 2>&1 &
-  pids+=("$!")
+  relay_pid=$!
   sleep 1
-
-  if [ "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "https://$DOMAIN/healthz" 2>/dev/null)" = 200 ]; then
-    pass "Coder /healthz erreichbar"
-  else
-    fail "Coder /healthz nicht erreichbar"
-  fi
-
-  # Eine Anfrage durch den Coder-Socket: TLS bis Caddy. Der Socket ist ein
-  # transparenter TCP-Durchgang, kein HTTP-Proxy; daher --resolve statt -x.
-  if curl -sS --max-time 10 --resolve "$DOMAIN:${PORT_CODER}:127.0.0.1" \
-      -o /dev/null -w '%{http_code}' "https://$DOMAIN:${PORT_CODER}/healthz" 2>/dev/null | grep -qx 200; then
-    pass "Coder-Relay liefert HTTPS 200"
-  else
-    fail "Coder-Relay liefert kein HTTPS 200"
+  if ! kill -0 "${relay_pid}" 2>/dev/null; then
+    fail "Paket-Relay-Test konnte Port ${PORT_PAKET} nicht öffnen: $(cat "$WORK/paket.log")"
+    exit 1
   fi
 
   proxy="http://127.0.0.1:${PORT_PAKET}"
-  if [ "$(curl -sS --max-time 20 -x "$proxy" -o /dev/null -w '%{http_code}' "$PYPI_TEST" 2>/dev/null)" = 200 ]; then
+  if [ "$(curl -sS --max-time 20 --noproxy '' -x "$proxy" -o /dev/null -w '%{http_code}' "$PYPI_TEST" 2>/dev/null)" = 200 ]; then
     pass "PyPI über den Paket-Proxy erreichbar"
   else
     fail "PyPI über den Paket-Proxy nicht erreichbar"
   fi
-  if [ "$(curl -sS --max-time 20 -x "$proxy" -o /dev/null -w '%{http_code}' "$MAVEN_TEST" 2>/dev/null)" = 200 ]; then
+  if [ "$(curl -sS --max-time 20 --noproxy '' -x "$proxy" -o /dev/null -w '%{http_code}' "$MAVEN_TEST" 2>/dev/null)" = 200 ]; then
     pass "Maven Central über den Paket-Proxy erreichbar"
   else
     fail "Maven Central über den Paket-Proxy nicht erreichbar"
   fi
-  if [ "$(curl -sS --max-time 10 -x "$proxy" -o /dev/null -w '%{http_code}' http://example.com/ 2>/dev/null)" = 403 ]; then
+  if [ "$(curl -sS --max-time 10 --noproxy '' -x "$proxy" -o /dev/null -w '%{http_code}' http://example.com/ 2>/dev/null)" = 403 ]; then
     pass "Fremde Ziele werden abgewiesen (example.com → 403)"
   else
     fail "Fremde Ziele werden nicht abgewiesen"
   fi
-  if curl -sS --max-time 10 -x "$proxy" https://api.openai.com/v1/models > "$WORK/ai.out" 2> "$WORK/ai.err"; then
-    fail "api.openai.com ist über den Proxy erreichbar"
-  elif grep -q 403 "$WORK/ai.err" "$WORK/ai.out"; then
+  if [ "$(curl -sS --max-time 10 --noproxy '' -x "$proxy" -o /dev/null -w '%{http_connect}' https://api.openai.com/v1/models 2>/dev/null)" = 403 ]; then
     pass "KI-Dienste werden abgewiesen (api.openai.com → 403)"
   else
     fail "api.openai.com: unerwartete Antwort"

@@ -13,7 +13,7 @@ SETUP="${REPO_ROOT}/setup-coder.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
-awk '/server-load.json" 644 - <<.EOF./{f=1;next} f&&/^EOF$/{exit} f' "${SETUP}" > "${WORK}/dash.json"
+awk '/server-load.json" 644 <<.EOF./{f=1;next} f&&/^EOF$/{exit} f' "${SETUP}" > "${WORK}/dash.json"
 
 if [ -s "${WORK}/dash.json" ]; then
   pass "Dashboard-JSON ist im Setup hinterlegt"

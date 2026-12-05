@@ -371,7 +371,7 @@ fi
 grep -qF 'ufw allow "${_ssh_p}/tcp"' "${SETUP}" \
   && pass "allow in der Schleife ueber SSHD_PORTS" \
   || fail "allow-Schleife ueber SSHD_PORTS fehlt"
-grep -qF '^${_p}/tcp[[:space:]]+ALLOW[[:space:]]+Anywhere' "${SETUP}" \
+grep -qF 'ufw_has "${_p}/tcp" ALLOW Anywhere' "${SETUP}" \
   && pass "Abschlusscheck filtert ALLOW-Zeilen der erkannten Ports" \
   || fail "ALLOW-Filter im Abschlusscheck fehlt"
 LC="$(grep -nF 'UFW_OUT="$(ufw status numbered' "${SETUP}" | cut -d: -f1 || true)"

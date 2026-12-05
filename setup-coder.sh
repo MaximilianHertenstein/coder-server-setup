@@ -262,12 +262,12 @@ check_container_running() {
 # unnötige Reloads und schützt laufende Leser. Modus wird nachgezogen.
 # MANAGED_TMP wird vom EXIT-Cleanup entfernt, falls der Lauf vor
 # dem mv abbricht.
-# A2: Optionaler Validierer ($4, Funktionsname) läuft auf der TEMP-Datei, VOR
+# A2: Optionaler Validierer ($3, Funktionsname) läuft auf der TEMP-Datei, VOR
 # dem Austausch der Live-Datei. Bei Fehlschlag bleibt die vorhandene Datei
 # unangetastet und der Lauf bricht ab – eine ungültige Konfiguration landet
 # damit nie auf der Platte und könnte den nächsten Reboot nicht überleben.
-write_managed() { # $1=Pfad $2=Modus $3=Referenz-Label (Reserve, ungenutzt) [$4=Validierer]; Inhalt via stdin
-  local file="$1" mode="$2" validator="${4:-}" dir base
+write_managed() { # $1=Pfad $2=Modus [$3=Validierer]; Inhalt via stdin
+  local file="$1" mode="$2" validator="${3:-}" dir base
   dir="${file%/*}"
   base="${file##*/}"
   MANAGED_TMP=$(mktemp "${dir}/.${base}.tmp.XXXXXX")
@@ -452,32 +452,25 @@ retry3 apt-get update
 # Engine-Upgrades sind eine eigene, manuelle Wartungsaktion (OPERATIONS §7).
 apt_install --no-upgrade docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
-# C2: Loggrößen begrenzen. Ohne Limit wächst das json-file-Logging der
-# Standard-Installation bis die Root-Partition voll ist (Plattenkiller Nr. 1);
-# eine projektweite compose-"logging:"-Anker-Datei deckte nur die eigenen
-# Container ab, nicht z.B. "docker run"-Experimente oder spätere Projekte
-# (Anker entfernt; daemon.json ist die einzige Quelle).
-# Deshalb hier die daemon-weite Vorgabe – und KEINE Fremdkonfiguration anfassen:
-# eine vorhandene daemon.json ohne unsere Log-Schlüssel wird nicht
-# überschrieben, sondern der Lauf bricht mit Reparaturanleitung ab. Fremde
-# Schlüssel bleiben erhalten; der Adresspool wird mit jq ergänzt.
-#
-# Jeder laufende v3-Workspace bekommt ein eigenes internes Docker-Netz. Der
-# Docker-Standardpool reicht nur für wenige Netze und ist nach etwa 15
-# Workspaces erschöpft ("all predefined address pools have been fully
-# subnetted"). Deshalb ein eigenes /16, aus dem Docker /24er vergibt:
-# 256 Workspace-Netze. 10.201.0.0/16 darf nicht im Schulnetz liegen.
+# Loggrößen daemonweit begrenzen, damit auch Container außerhalb von
+# Compose nicht die Platte füllen. Vorhandene Log-Einstellungen bleiben.
+# Pro v3-Workspace ein internes Netz: Docker vergibt aus dem /16 bis zu
+# 256 /24-Netze, statt weniger großer Netze aus den Standardpools.
 : "${DOCKER_ADDRESS_POOL_BASE:=10.201.0.0/16}"
 : "${DOCKER_ADDRESS_POOL_SIZE:=24}"
 DAEMON_JSON="/etc/docker/daemon.json"
 DOCKER_DAEMON_CHANGED=0
-DOCKER_POOL_CHANGED=0
 if [ -f "${DAEMON_JSON}" ]; then
-  if grep -q '"max-size"' "${DAEMON_JSON}" && grep -q '"max-file"' "${DAEMON_JSON}"; then
+  daemon_config=$(cat "${DAEMON_JSON}")
+  if ! jq -e 'type == "object"' <<< "${daemon_config}" > /dev/null; then
+    echo "Fehler: ${DAEMON_JSON} ist kein gültiges JSON-Objekt." >&2
+    exit 1
+  fi
+  if jq -e '."log-opts" | has("max-size") and has("max-file")' <<< "${daemon_config}" > /dev/null; then
     echo "daemon.json vorhanden und enthält bereits max-size/max-file – Log-Schlüssel bleiben, Adresspool wird geprüft."
   else
     echo "Fehler: ${DAEMON_JSON} existiert, enthält aber kein Log-Limit (max-size/max-file)." >&2
-    echo "Das Setup schreibt fremde Docker-Konfigurationen nicht um und kann sie ohne jq nicht mergen." >&2
+    echo "Das Setup ändert vorhandene Log-Einstellungen nicht automatisch." >&2
     echo "Von Hand ergänzen (bestehende Schlüssel behalten):" >&2
     echo '  {"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}' >&2
     echo "danach: sudo systemctl restart docker ; Setup erneut ausführen." >&2
@@ -485,59 +478,48 @@ if [ -f "${DAEMON_JSON}" ]; then
   fi
 else
   install -d -m 0755 /etc/docker
-  cat > "${DAEMON_JSON}" <<'EOF'
-{
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "10m",
-    "max-file": "3"
-  }
-}
-EOF
-  chmod 644 "${DAEMON_JSON}"
-  DOCKER_DAEMON_CHANGED=1
+  daemon_config='{"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}'
 fi
 
 # Adresspool validieren und ergänzen. Jeder laufende Workspace braucht ein
-# eigenes /24; der Docker-Standardpool ist dafür zu klein.
-# Ein bereits vorhandener Pool hat Vorrang: Die UFW-SSH-Sperre und der
-# Preflight müssen den tatsächlich aktiven Bereich treffen, nicht den Default.
-_pool_existing_base=$(jq -r '.["default-address-pools"][0].base // empty' "${DAEMON_JSON}" 2> /dev/null || true)
-_pool_existing_size=$(jq -r '.["default-address-pools"][0].size // empty' "${DAEMON_JSON}" 2> /dev/null || true)
-if [ -n "${_pool_existing_base}" ]; then
-  if [ "${DOCKER_ADDRESS_POOL_BASE}" != "${_pool_existing_base}" ]; then
-    echo "Hinweis: vorhandener Docker-Pool ${_pool_existing_base} hat Vorrang vor DOCKER_ADDRESS_POOL_BASE=${DOCKER_ADDRESS_POOL_BASE}."
-  fi
-  DOCKER_ADDRESS_POOL_BASE="${_pool_existing_base}"
-  [ -n "${_pool_existing_size}" ] && DOCKER_ADDRESS_POOL_SIZE="${_pool_existing_size}"
-fi
-pool_prefix="${DOCKER_ADDRESS_POOL_BASE#*/}"
-if ! [[ "${DOCKER_ADDRESS_POOL_BASE}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|[12][0-9]|3[0-2])$ ]] \
-   || ! [[ "${DOCKER_ADDRESS_POOL_SIZE}" =~ ^[0-9]{1,2}$ ]] \
-   || [ "${DOCKER_ADDRESS_POOL_SIZE}" -lt "${pool_prefix}" ] \
-   || [ "${DOCKER_ADDRESS_POOL_SIZE}" -gt 32 ]; then
-  echo "Fehler: DOCKER_ADDRESS_POOL_BASE/SIZE ungültig ('${DOCKER_ADDRESS_POOL_BASE}' / '${DOCKER_ADDRESS_POOL_SIZE}')." >&2
+# Netz. Die SSH-Sperre deckt genau einen Pool ab; ein vorhandener hat Vorrang.
+if ! pool_config=$(jq -er '
+  .["default-address-pools"] as $p
+  | if $p == null or $p == [] then ""
+    elif ($p | type) == "array" and ($p | length) == 1
+      and ($p[0].base | type) == "string" and ($p[0].size | type) == "number"
+      then $p[0] | [.base, .size] | @tsv
+    else error("genau ein Adresspool mit base und size erwartet") end
+' <<< "${daemon_config}"); then
+  echo "Fehler: default-address-pools in ${DAEMON_JSON} prüfen (genau ein Pool)." >&2
   exit 1
 fi
-for pool_octet in ${DOCKER_ADDRESS_POOL_BASE%/*}; do
-  pool_octet="${pool_octet//./ }"
-  for o in ${pool_octet}; do
-    if [ "${o}" -gt 255 ]; then
-      echo "Fehler: DOCKER_ADDRESS_POOL_BASE enthält ein Oktett > 255: ${DOCKER_ADDRESS_POOL_BASE}" >&2
-      exit 1
-    fi
-  done
-done
-# Coder vertraut X-Forwarded-For aus 172.16.0.0/12 (nur der vertrauenswürdige
-# Compose-Stack). Ein Workspace-Pool in diesem Bereich würde die Workspaces
-# selbst zu vertrauenswürdigen Proxies machen; Loopback ist ebenfalls tabu.
-case "${DOCKER_ADDRESS_POOL_BASE}" in
-  127.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*)
-    echo "Fehler: DOCKER_ADDRESS_POOL_BASE=${DOCKER_ADDRESS_POOL_BASE} liegt im Coder-Proxy-Vertrauensbereich (127/8 oder 172.16.0.0/12)." >&2
-    echo "Anderen Bereich wählen, z. B. 10.201.0.0/16." >&2
-    exit 1
-    ;;
-esac
+if [ -n "${pool_config}" ]; then
+  IFS=$'\t' read -r DOCKER_ADDRESS_POOL_BASE DOCKER_ADDRESS_POOL_SIZE <<< "${pool_config}"
+fi
+
+if ! pool_bits=$(python3 -c '
+from ipaddress import IPv4Network
+import re, sys
+
+base, size = sys.argv[1:]
+try:
+    pool = IPv4Network(base)
+    if str(pool) != base or not re.fullmatch(r"[1-9][0-9]?", size):
+        raise ValueError
+except ValueError:
+    sys.exit("Fehler: Adresspool braucht ein kanonisches IPv4-CIDR und eine ganzzahlige Größe.")
+if any(pool.overlaps(IPv4Network(net)) for net in ("127.0.0.0/8", "172.16.0.0/12")):
+    sys.exit("Fehler: Adresspool überlappt den Coder-Proxy-Vertrauensbereich.")
+if not any(pool.subnet_of(IPv4Network(net)) for net in ("10.0.0.0/8", "192.168.0.0/16")):
+    sys.exit("Fehler: Adresspool muss in 10.0.0.0/8 oder 192.168.0.0/16 liegen.")
+bits = int(size) - pool.prefixlen
+if bits < 7 or int(size) > 30:
+    sys.exit("Fehler: Adresspool braucht mindestens 128 Netze mit mindestens vier Adressen pro Netz.")
+print(bits)
+' "${DOCKER_ADDRESS_POOL_BASE}" "${DOCKER_ADDRESS_POOL_SIZE}"); then
+  exit 1
+fi
 # Warnen, wenn der Pool eine bestehende Host-Route überlappt. Eine breite
 # 10/8-Route allein beweist keine Nutzung; der Betreiber entscheidet.
 if command -v ip > /dev/null 2>&1 && command -v python3 > /dev/null 2>&1; then
@@ -561,34 +543,16 @@ print(", ".join(bad))' "${DOCKER_ADDRESS_POOL_BASE}" 2> /dev/null || true)
     warn "Docker-Adresspool ${DOCKER_ADDRESS_POOL_BASE} überlappt Host-Route(n): ${_pool_overlap} – prüfen, ob das Schulnetz den Bereich nutzt."
   fi
 fi
-pool_bits=$(( DOCKER_ADDRESS_POOL_SIZE - pool_prefix ))
-if [ "${pool_bits}" -lt 7 ]; then
-  echo "Fehler: Adresspool bietet nur $((1 << pool_bits)) Netze; mindestens 128 für einen vollen Kurssatz nötig." >&2
-  exit 1
-fi
-if ! command -v jq > /dev/null 2>&1; then
-  echo "Fehler: jq fehlt, daemon.json kann nicht sicher ergänzt werden." >&2
-  exit 1
-fi
-if ! jq empty "${DAEMON_JSON}" > /dev/null 2>&1; then
-  echo "Fehler: ${DAEMON_JSON} ist kein gültiges JSON." >&2
-  exit 1
-fi
-if ! jq -e '.["default-address-pools"] | type == "array" and length > 0' \
-    "${DAEMON_JSON}" > /dev/null 2>&1; then
-  pool_tmp=$(mktemp)
-  if ! jq --arg base "${DOCKER_ADDRESS_POOL_BASE}" \
-      --argjson size "${DOCKER_ADDRESS_POOL_SIZE}" \
-      '. + {"default-address-pools":[{"base": $base, "size": $size}]}' \
-      "${DAEMON_JSON}" > "${pool_tmp}"; then
-    rm -f "${pool_tmp}"
-    echo "Fehler: Adresspool konnte nicht in ${DAEMON_JSON} ergänzt werden." >&2
-    exit 1
-  fi
-  install -m 0644 "${pool_tmp}" "${DAEMON_JSON}"
-  rm -f "${pool_tmp}"
+if [ -z "${pool_config}" ]; then
+  MANAGED_TMP=$(mktemp "${DAEMON_JSON}.tmp.XXXXXX")
+  jq --arg base "${DOCKER_ADDRESS_POOL_BASE}" --argjson size "${DOCKER_ADDRESS_POOL_SIZE}" \
+    '.["default-address-pools"] = [{base: $base, size: $size}]' \
+    <<< "${daemon_config}" > "${MANAGED_TMP}"
+  dockerd --validate --config-file "${MANAGED_TMP}"
+  chmod 644 "${MANAGED_TMP}"
+  mv -f "${MANAGED_TMP}" "${DAEMON_JSON}"
+  MANAGED_TMP=""
   DOCKER_DAEMON_CHANGED=1
-  DOCKER_POOL_CHANGED=1
   echo "Docker-Adresspool ergänzt: ${DOCKER_ADDRESS_POOL_BASE} mit /${DOCKER_ADDRESS_POOL_SIZE} ($((1 << pool_bits)) Netze)."
 fi
 # Die Optionen liest der Daemon nur beim Start. Neu starten nur, wenn WIR die
@@ -598,15 +562,19 @@ fi
 # geplanten Neustart und das wird hier ausdrücklich gewarnt, statt es still
 # hinzunehmen.
 if [ "${DOCKER_DAEMON_CHANGED}" -eq 1 ]; then
-  if [ -n "$(docker ps -q 2>/dev/null || true)" ]; then
-    warn "daemon.json geändert (Log-Limit/Adresspool), aber es laufen Container – Docker wird NICHT neu gestartet. Wirksam erst nach 'sudo systemctl restart docker'."
-    if [ "${DOCKER_POOL_CHANGED}" -eq 1 ]; then
-      fail "Docker-Adresspool ist noch nicht aktiv – 'sudo systemctl restart docker' ausführen und Setup erneut starten."
-    fi
+  if ! running_containers=$(docker ps -q); then
+    warn "Laufende Docker-Container nicht ermittelbar; kein automatischer Docker-Neustart."
+  elif [ -n "${running_containers}" ]; then
+    warn "daemon.json geändert, aber es laufen Container; kein automatischer Docker-Neustart."
   else
     systemctl restart docker
     echo "Docker-Daemon neu gestartet – Log-Limit und Adresspool gelten ab jetzt."
   fi
+fi
+if ! docker info --format '{{json .DefaultAddressPools}}' | jq -e \
+    --arg base "${DOCKER_ADDRESS_POOL_BASE}" --argjson size "${DOCKER_ADDRESS_POOL_SIZE}" \
+    '. == [{Base: $base, Size: $size}]' > /dev/null; then
+  fail "Docker-Adresspool ist nicht wie konfiguriert aktiv – im Wartungsfenster 'sudo systemctl restart docker' ausführen und Setup erneut starten. Falls der Fehler bleibt: Docker-Version und Daemon-Optionen prüfen."
 fi
 
 # GID der docker-Gruppe merken – wird gleich für den Docker-Socket-Zugriff
@@ -742,7 +710,7 @@ fi
 # Verzeichnisses würde die laufenden Container als fremd behandeln und einen
 # zweiten Stack nebenan aufbauen. Gleichzeitig ist der Name damit unabhängig
 # davon, von wo aus compose aufgerufen wird.
-write_managed "/opt/coder/docker-compose.yml" 644 "docker-compose.yml" validate_compose <<EOF
+write_managed "/opt/coder/docker-compose.yml" 644 validate_compose <<EOF
 name: coder
 
 services:
@@ -1042,7 +1010,7 @@ CADDY_STATUS=$(docker inspect -f '{{.State.Status}}' coder-caddy 2>/dev/null | t
 CADDY_STATUS="${CADDY_STATUS:-missing}"
 # write_managed legt Verzeichnisse nicht an (Vorbild: rules/grafana unten).
 install -d -m 0755 /opt/coder/caddy
-write_managed "/opt/coder/caddy/Caddyfile" 644 "Caddyfile" validate_caddyfile <<EOF
+write_managed "/opt/coder/caddy/Caddyfile" 644 validate_caddyfile <<EOF
 {
 ${CADDY_ACME_LINE}
 	on_demand_tls {
@@ -1107,7 +1075,7 @@ GRAFANA_STATUS="${GRAFANA_STATUS:-missing}"
 # kein Backup gelaufen, das meldet ohnehin das erste erfolgreiche Laufdatum;
 # ehrlicher als ein Alarm direkt nach der Installation.
 install -d -m 0755 /opt/coder/prometheus/rules
-write_managed "/opt/coder/prometheus/rules/coder-alerts.yml" 644 - validate_prom_rules <<'EOF'
+write_managed "/opt/coder/prometheus/rules/coder-alerts.yml" 644 validate_prom_rules <<'EOF'
 groups:
   - name: coder
     rules:
@@ -1139,7 +1107,7 @@ EOF
 
 # prometheus.yml (komplettes Verzeichnis gemountet, siehe compose)
 install -d -m 0755 /opt/coder/prometheus
-write_managed "/opt/coder/prometheus/prometheus.yml" 644 "prometheus.yml" validate_prom_config <<'EOF'
+write_managed "/opt/coder/prometheus/prometheus.yml" 644 validate_prom_config <<'EOF'
 global:
   scrape_interval: 15s
 
@@ -1163,7 +1131,7 @@ EOF
 # Eintragung. Betrifft nur den Beginn der Container-Welt; ob provisioniert
 # wurde, sieht der erste Start in den Grafana-Logs.
 install -d -m 0755 /opt/coder/grafana/provisioning/datasources
-write_managed "/opt/coder/grafana/provisioning/datasources/prometheus.yml" 644 - <<'EOF'
+write_managed "/opt/coder/grafana/provisioning/datasources/prometheus.yml" 644 <<'EOF'
 apiVersion: 1
 
 datasources:
@@ -1180,7 +1148,7 @@ EOF
 # CPU, Arbeitsspeicher, Load-Average, Wurzelpartition) als Anbieter + JSON
 # provisionieren. Weitere Dashboards: JSON in dasselbe Verzeichnis legen.
 install -d -m 0755 /opt/coder/grafana/provisioning/dashboards
-write_managed "/opt/coder/grafana/provisioning/dashboards/dashboards.yml" 644 - <<'EOF'
+write_managed "/opt/coder/grafana/provisioning/dashboards/dashboards.yml" 644 <<'EOF'
 apiVersion: 1
 
 providers:
@@ -1194,7 +1162,7 @@ providers:
       path: /etc/grafana/provisioning/dashboards
 EOF
 
-write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 - <<'EOF'
+write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 <<'EOF'
 {
   "id": null,
   "uid": "server-load",
@@ -1468,7 +1436,7 @@ GRAFANA_PROV_AFTER=$(find /opt/coder/grafana/provisioning -type f 2>/dev/null | 
 # schreibt atomar.
 for _src in "${SETUP_DIR}"/scripts/*.sh; do
   _src_base="$(basename "${_src}")"
-  write_managed "/opt/coder/${_src_base}" 755 "${_src_base}" < "${_src}"
+  write_managed "/opt/coder/${_src_base}" 755 < "${_src}"
 done
 # OIDC: Die DOCKER-USER-Ausnahme muss stehen, BEVOR der coder-Container mit
 # aktivem OIDC startet (Schritt 3). Sonst läuft er in eine Startschleife,
@@ -1574,7 +1542,7 @@ fi
 # Compose kann Coder bereits starten und danach an einem anderen Dienst
 # scheitern. Deshalb VOR dem Aufruf konservativ markieren: selbst bei Abbruch
 # ist ein stiller Schema-Downgrade gesperrt. Kein Gesundheitsnachweis.
-write_managed "${VERSIONS_FILE}" 644 - <<VERSIONSEOF
+write_managed "${VERSIONS_FILE}" 644 <<VERSIONSEOF
 # Von setup-coder.sh erzeugt – Version, die bereits gestartet worden sein kann.
 # Kein Geheimnis, daher 644 (unten ohne sudo lesbar).
 CODER_VERSION=${CODER_VERSION}
@@ -1667,13 +1635,19 @@ ufw default allow outgoing
 # "DENY" ohne Richtung, am Test-Host 2026-10-08 geprüft). 172.16.0.0/12
 # ist bewusst nur DIESE Quellregel: das Netz selbst bleibt für Container
 # erreichbar (Coder-Stack und Workspace-Netze laufen darin).
-POOL_DENY_RE="$(printf '%s' "${DOCKER_ADDRESS_POOL_BASE}" | sed 's/\./\\./g')"
+# ufw_has liest die Spalten aus "ufw status"; Punkte/Netze sind damit
+# literale Vergleiche statt Regex-Muster.
+ufw_has() { # $1=Port $2=Aktion $3=Quelle
+  local status="${UFW_STATUS:-}"
+  [ -n "${status}" ] || status="$(ufw status)"
+  awk -v p="$1" -v a="$2" -v f="$3" \
+    '$1 == p && $2 == a && $3 == f { found=1 } END { exit !found }' <<< "${status}"
+}
 for _ssh_p in ${SSHD_PORTS}; do
-  if ! ufw status | grep -qE "^${_ssh_p}/tcp[[:space:]]+DENY[[:space:]]+172\.16\.0\.0/12"; then
+  if ! ufw_has "${_ssh_p}/tcp" DENY 172.16.0.0/12; then
     ufw insert 1 deny from 172.16.0.0/12 to any port "${_ssh_p}" proto tcp
   fi
-  if [ "${DOCKER_ADDRESS_POOL_BASE}" != "172.16.0.0/12" ] \
-    && ! ufw status | grep -qE "^${_ssh_p}/tcp[[:space:]]+DENY[[:space:]]+${POOL_DENY_RE}([[:space:]]|$)"; then
+  if ! ufw_has "${_ssh_p}/tcp" DENY "${DOCKER_ADDRESS_POOL_BASE}"; then
     ufw insert 1 deny from "${DOCKER_ADDRESS_POOL_BASE}" to any port "${_ssh_p}" proto tcp
   fi
   ufw allow "${_ssh_p}/tcp"
@@ -1707,7 +1681,7 @@ mkdir -p /etc/fail2ban/jail.d
 # eingetragen: Rateversuche aus dem
 # Schulnetz sollen sperren. Werte dauerhaft in setup.conf eintragen
 # (Schlüssel FAIL2BAN_IGNORE_IP, siehe setup.conf.example).
-write_managed "/etc/fail2ban/jail.d/10-coder-sshd.local" 644 "fail2ban-jail.d/10-coder-sshd.local" <<EOF
+write_managed "/etc/fail2ban/jail.d/10-coder-sshd.local" 644 <<EOF
 [sshd]
 port     = ${SSHD_PORTS// /,}
 bantime  = 1h
@@ -1776,44 +1750,36 @@ fi
 # Schul-NAT drosseln, fail2ban ist der Brute-Force-Schutz) und Quellregeln
 # allein zahlen auch nicht – diese Firewall soll den Zugang nur nicht
 # versehentlich verschließen, die Netzgrenze liegt am Router.
+# B3a: Zusätzlich müssen die DENY-Regeln gegen Docker-Netze und den
+# Workspace-Pool stehen; sonst ließe sich die Stellung oben nur nachrüsten.
 UFW_SSH_MISSING=""
+UFW_SSH_DOCKER_MISSING=""
+UFW_SSH_POOL_MISSING=""
 for _p in ${SSHD_PORTS}; do
-  if grep -qE "^${_p}/tcp[[:space:]]+ALLOW[[:space:]]+Anywhere" <<< "${UFW_STATUS}"; then
+  if ufw_has "${_p}/tcp" ALLOW Anywhere; then
     ok "SSH-Port ${_p}/tcp steht als ALLOW in ufw"
   else
     UFW_SSH_MISSING="${UFW_SSH_MISSING} ${_p}"
+  fi
+  if ufw_has "${_p}/tcp" DENY 172.16.0.0/12; then
+    ok "SSH-Port ${_p}/tcp: Docker-Netze 172.16.0.0/12 stehen als DENY in ufw"
+  else
+    UFW_SSH_DOCKER_MISSING="${UFW_SSH_DOCKER_MISSING} ${_p}"
+  fi
+  if ufw_has "${_p}/tcp" DENY "${DOCKER_ADDRESS_POOL_BASE}"; then
+    ok "SSH-Port ${_p}/tcp: Workspace-Pool ${DOCKER_ADDRESS_POOL_BASE} steht als DENY in ufw"
+  else
+    UFW_SSH_POOL_MISSING="${UFW_SSH_POOL_MISSING} ${_p}"
   fi
 done
 if [ -n "${UFW_SSH_MISSING}" ]; then
   fail "SSH-ALLOW-Regel fehlt in ufw für Port(s):${UFW_SSH_MISSING} – prüfen mit: sudo ufw status"
 fi
-# B3a: Gegenregel gegen Docker-Container-Netze muss auch wirklich stehen
-# (fehlte sie, ließe sich die Stellung oben nur durch Nachrüsten schließen).
-UFW_SSH_DOCKER_MISSING=""
-for _p in ${SSHD_PORTS}; do
-  if grep -qE "^${_p}/tcp[[:space:]]+DENY[[:space:]]+172\.16\.0\.0/12" <<< "${UFW_STATUS}"; then
-    ok "SSH-Port ${_p}/tcp: Docker-Netze 172.16.0.0/12 stehen als DENY in ufw"
-  else
-    UFW_SSH_DOCKER_MISSING="${UFW_SSH_DOCKER_MISSING} ${_p}"
-  fi
-done
 if [ -n "${UFW_SSH_DOCKER_MISSING}" ]; then
   fail "SSH-DENY für Docker-Netze (172.16.0.0/12) fehlt in ufw für Port(s):${UFW_SSH_DOCKER_MISSING} – prüfen mit: sudo ufw status"
 fi
-# Der Workspace-Pool (v3-Netze) muss ebenfalls vor SSH geschützt sein; er
-# liegt bewusst außerhalb von 172.16.0.0/12.
-if [ "${DOCKER_ADDRESS_POOL_BASE}" != "172.16.0.0/12" ]; then
-  UFW_SSH_POOL_MISSING=""
-  for _p in ${SSHD_PORTS}; do
-    if grep -qE "^${_p}/tcp[[:space:]]+DENY[[:space:]]+${POOL_DENY_RE}([[:space:]]|$)" <<< "${UFW_STATUS}"; then
-      ok "SSH-Port ${_p}/tcp: Workspace-Pool ${DOCKER_ADDRESS_POOL_BASE} steht als DENY in ufw"
-    else
-      UFW_SSH_POOL_MISSING="${UFW_SSH_POOL_MISSING} ${_p}"
-    fi
-  done
-  if [ -n "${UFW_SSH_POOL_MISSING}" ]; then
-    fail "SSH-DENY für den Workspace-Pool ${DOCKER_ADDRESS_POOL_BASE} fehlt in ufw für Port(s):${UFW_SSH_POOL_MISSING} – prüfen mit: sudo ufw status"
-  fi
+if [ -n "${UFW_SSH_POOL_MISSING}" ]; then
+  fail "SSH-DENY für den Workspace-Pool ${DOCKER_ADDRESS_POOL_BASE} fehlt in ufw für Port(s):${UFW_SSH_POOL_MISSING} – prüfen mit: sudo ufw status"
 fi
 # B13: ein einziger Check statt is-active/ping/Total-failed – "status sshd"
 # liefert nur Exit 0, wenn Dienst UND Jail antworten (der Reload-Retry oben
@@ -1834,7 +1800,7 @@ fi
 # docker.service zieht das idempotente Skript nach jedem Boot nach; Docker
 # lässt den Kette-Inhalt stehen und stellt seinen FORWARD-Sprung selbst.
 # Reloader: "systemctl restart" (enable sind wirksam für den nächsten Boot).
-write_managed "/etc/systemd/system/coder-egress-firewall.service" 644 - <<'EOF'
+write_managed "/etc/systemd/system/coder-egress-firewall.service" 644 <<'EOF'
 [Unit]
 Description=Coder Workspace-Egress-Sperre (RFC1918) in DOCKER-USER
 After=docker.service
@@ -1851,7 +1817,7 @@ EOF
 
 # Netzwerklose Workspaces erhalten einen TLS-Durchgang nur zu Caddy.
 # In den Container kommt ausschließlich dieses Socket-Verzeichnis.
-write_managed "/etc/systemd/system/coder-workspace-relay.socket" 644 - <<'EOF'
+write_managed "/etc/systemd/system/coder-workspace-relay.socket" 644 <<'EOF'
 [Unit]
 Description=Coder-Zugang für Workspaces ohne Docker-Netz
 
@@ -1864,7 +1830,7 @@ RemoveOnStop=yes
 [Install]
 WantedBy=sockets.target
 EOF
-write_managed "/etc/systemd/system/coder-workspace-relay.service" 644 - <<'EOF'
+write_managed "/etc/systemd/system/coder-workspace-relay.service" 644 <<'EOF'
 [Unit]
 Description=TLS-Durchgang der Workspaces zum lokalen Caddy
 
@@ -1902,7 +1868,7 @@ fi
 apt_install squid
 systemctl disable --now squid > /dev/null 2>&1 || true
 systemctl mask squid > /dev/null 2>&1 || true
-write_managed "/etc/coder-package-proxy.conf" 644 - <<'EOF'
+write_managed "/etc/coder-package-proxy.conf" 644 <<'EOF'
 # Nur Paketquellen. Alles andere wird abgewiesen, auch KI-Dienste.
 http_port 127.0.0.1:3128
 visible_hostname coder-package-proxy
@@ -1926,7 +1892,7 @@ request_header_access Via deny all
 access_log syslog:daemon:info
 coredump_dir /var/spool/squid
 EOF
-write_managed "/etc/systemd/system/coder-package-proxy.service" 644 - <<'EOF'
+write_managed "/etc/systemd/system/coder-package-proxy.service" 644 <<'EOF'
 [Unit]
 Description=Paket-Proxy für Workspaces (PyPI und Maven Central)
 After=network-online.target
@@ -1948,7 +1914,7 @@ ReadWritePaths=/var/log/squid /var/spool/squid /run/squid
 [Install]
 WantedBy=multi-user.target
 EOF
-write_managed "/etc/systemd/system/coder-package-relay.socket" 644 - <<'EOF'
+write_managed "/etc/systemd/system/coder-package-relay.socket" 644 <<'EOF'
 [Unit]
 Description=Paket-Proxy-Zugang für Workspaces ohne Docker-Netz
 
@@ -1961,7 +1927,7 @@ RemoveOnStop=yes
 [Install]
 WantedBy=sockets.target
 EOF
-write_managed "/etc/systemd/system/coder-package-relay.service" 644 - <<'EOF'
+write_managed "/etc/systemd/system/coder-package-relay.service" 644 <<'EOF'
 [Unit]
 Description=Durchgang der Workspaces zum lokalen Paket-Proxy
 
@@ -2041,7 +2007,7 @@ fi
 SSHD_DROPIN="/etc/ssh/sshd_config.d/01-coder.conf"
 _SSHD_DROPIN_OLD="$(cat "${SSHD_DROPIN}" 2>/dev/null || true)"
 install -d -m 755 /etc/ssh/sshd_config.d
-write_managed "${SSHD_DROPIN}" 644 - <<'EOF'
+write_managed "${SSHD_DROPIN}" 644 <<'EOF'
 # Von setup-coder.sh erzeugt (D-SSH): SSH-Policy dieses Coder-Servers.
 # Passwort-Login für normale Benutzer ist bewusst erlaubt; Schutz gegen
 # Brute-Force: fail2ban (Jail sshd) plus ufw-allow (kein limit, Netzgrenze
@@ -2133,7 +2099,7 @@ dpkg-reconfigure -f noninteractive unattended-upgrades
 
 # Eigene Datei statt Änderung an der von dpkg verwalteten 50unattended-upgrades
 # (die würde beim nächsten Paket-Update sonst zu einem Konflikt-Dialog führen).
-write_managed "/etc/apt/apt.conf.d/52-coder-reboot" 644 "52-coder-reboot" <<'EOF'
+write_managed "/etc/apt/apt.conf.d/52-coder-reboot" 644 <<'EOF'
 // Automatischer Neustart bei Kernel-Updates, nachts um 03:00 Uhr.
 // B-011/D-Reboot-Fenster: 03:00 ist Default, kein abgestimmtes Betriebsfenster.
 // Vor Produktionsfreigabe mit Schulbetrieb abstimmen + im Wartungsplan
@@ -2182,12 +2148,12 @@ systemctl enable --now cron
 # Locks selbst und wartet darauf bis zu 300 s. Ein äußeres
 # "flock" auf derselben Datei würde den inneren Lauf bis zum Timeout sperren
 # (Exit 75, kein Backup). Absolute Pfade (P-017).
-write_managed "/etc/cron.d/coder-backup" 644 "coder-backup-Cron" <<'EOF'
+write_managed "/etc/cron.d/coder-backup" 644 <<'EOF'
 0 1 * * * root /opt/coder/backup.sh >> /var/log/coder-backup.log 2>&1
 EOF
 
 # P-007: Backup-Log ohne Rotation wächst als Root-Log unbegrenzt.
-write_managed "/etc/logrotate.d/coder-backup" 644 "coder-backup-logrotate" <<'EOF'
+write_managed "/etc/logrotate.d/coder-backup" 644 <<'EOF'
 /var/log/coder-backup.log {
     weekly
     rotate 8
@@ -2268,7 +2234,7 @@ fi
 # Bewusst KEIN automatisches Loeschen getaggter Images: das wuerde beim
 # naechsten Start erneut Traffic erzeugen.
 # ==========================================================
-write_managed "/opt/coder/pull-workspace-images.sh" 755 - <<'EOF'
+write_managed "/opt/coder/pull-workspace-images.sh" 755 <<'EOF'
 #!/bin/bash
 # Zieht die :latest-Tags der vorinstallierten Workspace-Images.
 set -euo pipefail
@@ -2297,7 +2263,7 @@ docker image prune -f >/dev/null 2>&1 || true
 exit "$rc"
 EOF
 
-write_managed "/etc/systemd/system/coder-image-pull.service" 644 - <<'EOF'
+write_managed "/etc/systemd/system/coder-image-pull.service" 644 <<'EOF'
 [Unit]
 Description=Workspace-Images aus GHCR vorziehen
 After=docker.service network-online.target
@@ -2313,7 +2279,7 @@ StandardOutput=append:/var/log/coder-image-pull.log
 StandardError=append:/var/log/coder-image-pull.log
 EOF
 
-write_managed "/etc/systemd/system/coder-image-pull.timer" 644 - <<'EOF'
+write_managed "/etc/systemd/system/coder-image-pull.timer" 644 <<'EOF'
 [Unit]
 Description=Täglich Workspace-Images vorziehen
 
@@ -2325,7 +2291,7 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
-write_managed "/etc/logrotate.d/coder-image-pull" 644 "coder-image-pull-logrotate" <<'EOF'
+write_managed "/etc/logrotate.d/coder-image-pull" 644 <<'EOF'
 /var/log/coder-image-pull.log {
     weekly
     rotate 8
@@ -2473,11 +2439,11 @@ fi
 # Warteschleife oben bei fehlendem DNS-Eintrag sofort abbricht (kein lokaler
 # Treffer, kein Warten). Re-Runs sind beim ersten Versuch fertig, kostet
 # also nichts; max. 60 s.
-USERS_TABLE=""
 for _ in $(seq 1 30); do
-  USERS_TABLE="$(docker exec coder-postgres psql -U coder -d coder -tAc \
-    "SELECT to_regclass('public.users')" 2>/dev/null || true)"
-  [ "${USERS_TABLE}" = "public.users" ] && break
+  if docker exec coder-postgres psql -U coder -d coder -tAc \
+    "SELECT to_regclass('public.users') IS NOT NULL" 2>/dev/null | grep -qx t; then
+    break
+  fi
   sleep 2
 done
 

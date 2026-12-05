@@ -46,6 +46,10 @@ Pfad. Die lokale Passwort-Anmeldung bleibt aktiviert.
 
 1. Redirect-URI beim IServ-Admin hinterlegen:
    `https://coder.ghse-unterricht.de/api/v2/users/oidc/callback`.
+   Beim Client **Autorisierungs-Code** und **Erneuerungs-Token** als
+   Grant-Typen aktivieren; **Client-Anmeldedaten** und **Passwort**
+   bleiben aus. Das Client-Geheimnis wird trotzdem beim
+   Code-Austausch verwendet.
 2. `sudoedit /opt/coder/oidc.env`: `CODER_OIDC_CLIENT_ID` und
    `CODER_OIDC_CLIENT_SECRET` eintragen. Einfache Anführungszeichen aus
    der Vorlage beibehalten; ein `'` im Secret wird abgelehnt.
@@ -315,6 +319,16 @@ nicht in die Prüfung. Für jeden Prüfungs-Workspace ausgehenden Zugriff
 auf den vorgesehenen Coder-Endpunkt begrenzen; Werkzeuge und Aufgaben
 vorab bereitstellen. Das KI-Gateway muss aus sein.
 
+Alte Workspaces vorher mit
+[`exam-workspaces.sh`](tools/README.md#klausur-alte-workspaces-überwachen)
+erfassen: Snapshot anlegen, laufende alte Workspaces stoppen,
+Autostart-Pläne entfernen und `watch` mit Log ab Snapshot laufen
+lassen. Der Watcher meldet protokollierte Starts mit Konto, IP und Workspace.
+Neue Prüfungs-Workspaces erst nach dem Snapshot anlegen. Wer hart
+sperren will, sperrt die alten Konten für die Prüfungszeit
+(`coder users suspend <konto>`) und aktiviert sie danach wieder; ohne
+diesen Schritt bleibt die Überwachung eine Erkennung, keine Sperre.
+
 Die erlaubten Ausführungswege hängen vom Fach ab. Freie Shell, SSH,
 Portweiterleitung und Installation zusätzlicher Erweiterungen oder
 Programme müssen gesperrt sein. Ausgeblendete Schaltflächen reichen
@@ -343,17 +357,24 @@ PyPI/Maven, Ablehnung von KI-Diensten), dann Repo pushen.
 Die bisherigen Template-Versionen bleiben bis dahin aktiv.
 
 Jeder laufende v3-Workspace bekommt ein eigenes internes Docker-Netz.
-Der Docker-Standardpool ist nach etwa 15 Netzen erschöpft; dann bricht
-der Workspace-Start mit „all predefined address pools have been fully
+[Dockers Standardpools](https://docs.docker.com/engine/network/#subnet-allocation)
+vergeben große Subnetze. Sind alle verfügbaren Netze belegt, bricht der
+Workspace-Start mit „all predefined address pools have been fully
 subnetted“ ab. Das Setup ergänzt deshalb `default-address-pools` in
 `/etc/docker/daemon.json` (Standard `10.201.0.0/16`, `/24` pro Workspace,
-256 Netze). Damit die Änderung greift, muss Docker einmal neu starten:
-`sudo systemctl restart docker`; Coder, Postgres und Caddy kommen über
-ihre Restart-Policies zurück. Danach mit `docker ps` und
-`curl -fsS https://${DOMAIN_CODER}/healthz` prüfen. Der Bereich darf
-nicht im Schulnetz liegen; bei Konflikt `DOCKER_ADDRESS_POOL_BASE`
-in `setup.conf` oder als Umgebungsvariable setzen (z. B.
-`10.202.0.0/16`).
+256 Netze). Bei laufenden Containern startet das Setup Docker nicht
+automatisch neu. Jeder Setup-Lauf meldet einen Fehler, solange der
+Daemon den eingetragenen Pool noch nicht verwendet. Dann im Wartungsfenster
+`sudo systemctl restart docker` ausführen und das Setup wiederholen.
+Stack und Workspace-Netze danach mit der [Vorabprüfung](tools/README.md#rollout-vorabprüfung)
+und den [Betriebschecks](#5-gesundheit-prüfen) abnehmen.
+
+Der Bereich darf nicht im Schulnetz liegen. Vor dem ersten Eintrag kann
+`DOCKER_ADDRESS_POOL_BASE` in `setup.conf` oder als Umgebungsvariable
+gesetzt werden (z. B. `10.202.0.0/16`). Ein bestehender Eintrag in
+`/etc/docker/daemon.json` hat Vorrang. Das Setup unterstützt genau einen
+privaten IPv4-Pool in `10.0.0.0/8` oder `192.168.0.0/16` mit mindestens
+128 Netzen.
 
 Je Template zunächst einen Test-Workspace starten. Editor,
 Dateibrowser, Unterrichtscode und private App-Ports prüfen. Im
@@ -381,7 +402,7 @@ Im Workspace prüfen:
 ```bash
 pip install --no-cache-dir six
 curl -sS -o /dev/null -w '%{http_code}\n' https://pypi.org/simple/
-curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/   # erwartet 403
+curl -sS -o /dev/null -w '%{http_connect}\n' https://example.com/ # Proxy-CONNECT: 403
 curl --noproxy '*' -sS --max-time 3 https://example.com/ 2>&1 | tail -n 1  # kein Weg
 ```
 

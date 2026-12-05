@@ -21,7 +21,8 @@
 #FAIL2BAN_IGNORE_IP=127.0.0.1/8 ::1
 #
 # Docker-Adresspool für die internen Workspace-Netze. Jeder laufende
-# Workspace bekommt ein /24; 10.201.0.0/16 mit /24 ergibt 256 Netze.
-# Der Bereich darf nicht im Schulnetz liegen. Defaults:
+# Workspace bekommt standardmäßig ein /24; 10.201.0.0/16 ergibt 256 Netze.
+# Genau ein Pool in 10/8 oder 192.168/16, ohne Überschneidung mit dem
+# Schulnetz. Ein vorhandener Eintrag in daemon.json hat Vorrang.
 #DOCKER_ADDRESS_POOL_BASE=10.201.0.0/16
 #DOCKER_ADDRESS_POOL_SIZE=24

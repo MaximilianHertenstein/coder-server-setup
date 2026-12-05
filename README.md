@@ -58,9 +58,13 @@ Produktionszugriff. Optionale Compose- und Caddy-Prüfungen brauchen
 Docker. Für Änderungen am Setup folgen zwei vollständige Läufe auf dem
 [Testhost](AGENTEN.md#4-setup-und-templates-testen).
 
-Prüfstand 2026-12-05: 18 Testdateien, 533 lokale `PASS`, 0 `FAIL`.
-Auf Hetzner: Setup-Lauf 82 OK, 0 Fehler; Vorabprüfung 16/16;
-Workspace-Pool 10.201 mit SSH-Sperre und echtem v3-Workspace geprüft.
+Prüfstand 2026-12-05: 19 Testdateien, 578 lokale `PASS`, 0 `FAIL`.
+Auf Hetzner: ausstehender Docker-Neustart auch bei Wiederholung erkannt;
+danach zwei Setup-Läufe mit je 82 OK, 0 Warnungen, 0 Fehlern und eine
+Vorabprüfung 16/16. Im HTML/CSS-v3-Workspace sind Host-SSH, Paket-Proxy,
+Dateierhalt und ein echter Startalarm (Konto, IP, Build) geprüft.
+Ein Coder-Dump wurde erfolgreich in einen separaten PostgreSQL-Container
+eingespielt; Konten- und Workspace-Anzahlen stimmen überein.
 
 ## Offene Punkte – wer macht was
 
@@ -70,13 +74,11 @@ Workspace-Pool 10.201 mit SSH-Sperre und echtem v3-Workspace geprüft.
 | Verschlüsselten monatlichen Offsite-Pull für Datenbank und `.env` einrichten. | Betreiber | [Backup](OPERATIONS.md#8-backup) |
 | Echte Workspace-App vom Schulnetz aus öffnen: Wildcard-DNS, Zertifikat, Agent und Hairpin prüfen. Labels und Volumes für eine Reset-Probe inventarisieren. | Betreiber | [Abnahme](OPERATIONS.md#erstkonto-und-abnahme), [Reset](OPERATIONS.md#komplett-reset) |
 | Container-DNS mit Schul-Resolvern reparieren, danach Template-Workarounds entfernen. | Betreiber | [Docker-DNS](TROUBLESHOOTING.md#b7-workspace-agent-app-502404-oder-leerer-editor) |
-| AI-Gateway-Einstellung ausrollen. Coder-only-Vorbereitung für Python und Java abnehmen, danach die anderen Templates umstellen und die Nutzung alter Versionen einschließlich der Archive unterbinden. | Betreiber + Netzwerkadmin | [Netzlose Workspaces](OPERATIONS.md#13-unterrichts-workspaces-ohne-internetzugang) |
 | Paket-Proxy (PyPI, Maven) mit dem Setup ausrollen und im Schulnetz abnehmen: `pip install`, `mvn` ohne `-o`, fremde Ziele 403. Vor dem Template-Push `tools/check-workspace-connectivity.sh` laufen lassen. | Betreiber | [Netzlose Workspaces](OPERATIONS.md#13-unterrichts-workspaces-ohne-internetzugang) |
 | Für Klassenarbeiten Rechner, benötigte Programme und Abgabe festlegen. Falls Coder benötigt wird: getrennten Prüfungszugang absichern und aus dem Prüfungsraum abnehmen. | Lehrkraft + Betreiber + Netzwerkadmin | [Klassenarbeiten](OPERATIONS.md#12-klassenarbeiten-ohne-ki) |
 | Bei leeren Editorseiten Zeitpunkt sowie Agent-/App-Status erfassen. | Betreiber | [Workspace-Diagnose](tools/README.md#pseudonymisierte-diagnose) |
 | IServ meldet `invalid_grant` beim Refresh: Login- und Fehlerzeit vergleichen. | Betreiber + IServ-Admin | [OIDC-Refresh](TROUBLESHOOTING.md#b12-iserv-refresh-invalid_grant) |
 | CI-Token vor Ablauf erneuern, zuletzt bekannter Termin: 2027-02-27. | Betreiber | [Deploy-Konto](AGENTEN.md#32-schulserver-deploy-konto) |
-| Neue Template-Versionen freigeben und über die CI aktivieren. Dann je verwendetem Template zunächst einen gestoppten Workspace aktualisieren und einzeln starten. | Betreiber | [Arbeitsablauf für Template-Updates](tools/README.md#workspaces-auf-eine-neue-template-version-heben) |
 | CPU-/RAM-Spielraum je verwendetem Template belegen und eine Obergrenze oder einen Alarm für gleichzeitig laufende Workspaces festlegen (4 GB/2 CPU je Workspace). | Betreiber | [Template-Abnahme](SECURITY.md#abnahme-pro-template) |
 | Grafana-Mail an `hert@ghse.de` über IServ-SMTP einrichten. Bis dahin Backup täglich prüfen; Platzreserve und Wiederanlauf nach 03:00 im Blick behalten. | Betreiber | [Monitoring](OPERATIONS.md#6-logs-und-monitoring) |
 | DNS-01 nur bei dauerhaft blockierter ACME-Challenge oder ausgeschöpftem Domainbudget klären. | Netzwerkadmin + Domainverwalter | [TLS](SECURITY.md#3-tls-und-sni) |

@@ -1,0 +1,203 @@
+Schulserver: Nacharbeiten vom 05.12.2026
+Klausur: Montag, 07.12.2026
+
+Führe das Setup per SSH auf der Schul-VM aus. Prüfe danach, ob Docker den
+neuen Adresspool nutzt und die Firewall SSH aus dem Workspace-Netz sperrt.
+Zuletzt standen 51 Workspaces wegen des erschöpften Pools auf „Fehler“,
+30 waren gestoppt. Die v3-Templates sind bereits aktiv.
+
+1. Vor dem Schultermin (am eigenen Rechner)
+
+  - Prüfe, committe und pushe die Änderungen in diesem Repo. Nimm
+    tools/exam-workspaces.sh, tests/t-exam-workspaces.sh und diese Anleitung
+    mit auf. Zugangsdaten, PDF-Listen, .env, setup.conf, Workspace-Listen und
+    Logs bleiben außerhalb von Git.
+  - Plane die Wartung außerhalb der Unterrichtszeit. Ein Docker-Neustart
+    kann Coder und laufende Workspaces unterbrechen. Halte die Proxmox-Konsole
+    als zweiten Zugang bereit. Prüfe die letzte VM-Sicherung, falls vorhanden.
+
+2. Auf der Schul-VM (10.16.1.13): Backup und Setup
+
+  Melde dich aus dem Schulnetz per SSH an und wechsle mit sudo -i in eine
+  Root-Shell. Prüfe zuerst, ob auf der VM noch lokale Änderungen liegen:
+
+    cd /root/coder-server-setup
+    git status --short
+
+  Wenn Git unerwartete Änderungen zeigt, kläre sie vor dem Pull. Sonst:
+
+    git pull --ff-only
+    git log -1 --oneline
+
+  Stimmt der Commit, prüfe den freien Platz und die laufenden Container.
+  Sichere anschließend die Coder-Datenbank:
+
+    df -h /opt/coder
+    docker ps
+    /opt/coder/backup.sh
+
+  Schlägt das Backup fehl, kläre den Fehler vor dem Setup. Das Backup
+  enthält keine Workspace-Dateien. Lass /opt/coder/.env, /opt/coder/oidc.env,
+  die Volumes und die regulären Workspaces bestehen. Für dieses Update
+  brauchst du weder einen Reset noch Docker-Prune.
+
+  Wenn in der vorhandenen setup.conf ACME_EMAIL gesetzt ist:
+
+    ./setup-coder.sh
+
+  Sonst gib Domain und ACME-Kontakt beim Aufruf an:
+
+    DOMAIN_CODER=coder.ghse-unterricht.de ACME_EMAIL=hert@ghse.de ./setup-coder.sh
+
+  Lass eine bestehende setup.conf unverändert. Verwende auf der Schul-VM
+  die produktive ACME-CA. Warnt das Setup, dass sich der neue Pool mit einer
+  Host-Route überschneidet, kläre den Bereich mit dem Netzwerkadmin, bevor
+  du ihn aktivierst.
+
+  Wenn das Setup mit Exit 0 und ohne [FEHLER] endet, geh zu Schritt 3.
+  Wenn es meldet „Docker-Adresspool ist nicht wie konfiguriert aktiv“, ist
+  ein Docker-Neustart nötig. Kläre zuerst alle weiteren Fehler. Stoppe die
+  laufenden Workspaces in Coder und prüfe mit docker ps, welche anderen
+  Container laufen. Starte Docker im Wartungsfenster einmal neu:
+
+    systemctl restart docker
+    docker info --format '{{json .DefaultAddressPools}}'
+    docker compose -f /opt/coder/docker-compose.yml ps
+
+  docker info soll für den Standardpool [{"Base":"10.201.0.0/16","Size":24}]
+  anzeigen. Führe denselben Setup-Befehl noch einmal aus. Geh erst zu
+  Schritt 3, wenn das Setup mit Exit 0 und ohne [FEHLER] endet. Bleibt
+  der Fehler, prüfe den Zustand und das Docker-Journal:
+
+    docker compose -f /opt/coder/docker-compose.yml ps
+    journalctl -u docker -n 60 --no-pager
+
+3. Funktion im Schulnetz prüfen
+
+  Führe auf der VM in der Root-Shell aus:
+
+    DOMAIN_CODER=coder.ghse-unterricht.de ./tools/check-workspace-connectivity.sh
+    ufw status numbered
+    curl -fsS --max-time 10 -o /dev/null -w '%{http_code}\n' \
+      https://coder.ghse-unterricht.de/healthz
+
+  Die Vorabprüfung muss „ALLES BESTANDEN“ melden (16 PASS bei einem
+  SSH-Port), curl muss 200 ausgeben. In ufw status numbered müssen die
+  DENY-Regeln für 172.16.0.0/12 und den Workspace-Pool pro SSH-Port vor
+  der allgemeinen SSH-Freigabe stehen. Teste eine zweite SSH-Anmeldung,
+  bevor du die erste Sitzung schließt.
+
+  Prüfe danach am Schulrechner:
+
+  - Öffne https://coder.ghse-unterricht.de im Browser. Teste die lokale
+    Anmeldung und die Anmeldung über IServ mit passenden Testkonten. Bei
+    IServ-Problemen: OPERATIONS.md, Abschnitt 3, und TROUBLESHOOTING.md,
+    B12. Beim IServ-Client müssen Autorisierungscode und Erneuerungs-Token
+    als Grant-Typen aktiviert sein, Client-Anmeldedaten und Passwort nicht.
+    Lass die Zugangsdaten unverändert.
+  - Wähle einen der fehlgeschlagenen v3-Workspaces und klicke mit einem
+    berechtigten Konto auf „Start“. Prüfe, ob der Agent verbunden ist und
+    Editor, Dateibrowser bzw. App und bestehende Dateien verfügbar sind.
+    Stoppe den Workspace danach wieder. Scheitert der Start erneut,
+    prüfe dessen Build-Log und den Docker-Pool. Führe kein Massenupdate aus
+    und ersetze den vorhandenen Workspace nicht durch einen neuen.
+  - Öffne im Klausur-Template mit einem Testkonto die Aufgabe, speichere,
+    öffne die Datei erneut und prüfe die Abgabe als Lehrkraft. Prüfe für
+    die genutzten Unterrichtstemplates auch die Ressourcenlimits und den
+    Dateierhalt. Die Paket- und Netztests stehen in OPERATIONS.md,
+    Abschnitt 13: PyPI und Maven Central müssen über den Proxy erreichbar
+    sein. Der Proxy muss fremde Ziele abweisen; der Workspace darf keinen
+    direkten Internetzugang haben.
+
+  Wenn der Klausurtest scheitert, behebe den Fehler vor der Freigabe oder
+  nutze den vorbereiteten Offline-Ablauf.
+
+4. Klausur vorbereiten und alte Workspace-Starts melden
+
+  Wechsle auf deinem eigenen Rechner in den Repo-Ordner. Melde dich als
+  Coder-Owner an. Führe die Klausur-Befehle ohne sudo aus:
+
+    unset CODER_SESSION_TOKEN
+    export CODER_URL=https://coder.ghse-unterricht.de
+    coder login "$CODER_URL"
+
+  Die Baseline ist die Liste der Workspaces, die vor der Klausur schon
+  existieren. Lege für die Probe eine eigene Datei an:
+
+    umask 077
+    exam_dir="$HOME/coder-klausur-2026-12-07"
+    mkdir -p -m 700 "$exam_dir"
+    ./tools/exam-workspaces.sh snapshot --out "$exam_dir/klausur-probe.tsv"
+
+  Starte im Coder-Dashboard einen gestoppten Test-Workspace aus der Liste.
+  Prüfe dann den Alarm:
+
+    ./tools/exam-workspaces.sh watch --once --baseline "$exam_dir/klausur-probe.tsv"
+
+  Der Alarm soll den Start und das startende Konto nennen. Stoppe den
+  Test-Workspace wieder. Lege dann in derselben Shell die echte Baseline an,
+  bevor du die Prüfungs-Workspaces erstellst:
+
+    baseline="$exam_dir/klausur-07-12.tsv"
+    ./tools/exam-workspaces.sh snapshot --out "$baseline"
+    ./tools/exam-workspaces.sh status --baseline "$baseline"
+    ./tools/exam-workspaces.sh stop --baseline "$baseline"
+
+  stop ohne --apply zeigt die Auswahl an. Wenn sie stimmt:
+
+    ./tools/exam-workspaces.sh stop --baseline "$baseline" --apply
+    ./tools/exam-workspaces.sh status --baseline "$baseline"
+
+  Entferne die angezeigten Autostarts im Coder-Dashboard. Stoppe dort auch
+  alte Workspaces deines eigenen Kontos, falls sie noch laufen. Das Skript
+  überspringt sie standardmäßig. Warte laufende Builds ab und führe status
+  erneut aus. Lege die Prüfungs-Workspaces erst an, wenn du in der Ausgabe
+  „laufend/startend: 0, mit Autostart: 0“ siehst.
+
+  Der Watcher meldet Starts und greift nicht ein. Wenn du alte Workspaces
+  sperren musst, bereite getrennte Prüfungskonten vor. Sperre die regulären
+  Konten der Prüflinge mit coder users suspend BENUTZERNAME und notiere,
+  welche du gesperrt hast. Prüfe mit einem Schüler-Testkonto, dass der
+  alte Zugang gesperrt und der Prüfungszugang offen ist.
+
+  Falls die Prüfung ohne Coder läuft, teste den
+  IServ-Prüfungsmodus am Prüfungsrechner (OPERATIONS.md, Abschnitt 12).
+
+  Prüfe den Watcher vor Beginn einmal:
+
+    ./tools/exam-workspaces.sh watch --once --baseline "$baseline"
+
+  Den Exit-Code zeigt echo $? direkt danach an:
+    0: Beide Abfragen waren erfolgreich. Kein Alarm.
+    1: Prüfe den Alarm und kläre, wer den alten Workspace gestartet hat.
+    2: Das Audit-Log oder der Workspace-Status war nicht abrufbar. Behebe
+       die Ursache vor der Prüfung oder sperre die regulären Prüflingskonten
+       wie oben beschrieben.
+
+  Starte die laufende Überwachung vor der Prüfung. Lass das Terminal offen
+  und schalte den Standby für die Prüfungszeit aus:
+
+    ./tools/exam-workspaces.sh watch --baseline "$baseline" \
+      --log "$exam_dir/klausur-07-12.log"
+
+  Wenn das Terminal abbricht, starte denselben Befehl erneut. Der Watcher
+  liest wieder ab dem Zeitpunkt der Baseline und erfasst dabei auch die
+  inzwischen protokollierten Starts. Bei einem Alarm prüfst du mit der
+  Aufsicht Konto, Zeit, Workspace und Startgrund. Bei einer Warnung über
+  das Audit-Log kannst du das startende Konto unter Umständen nicht
+  feststellen. Bewahre Baseline und Log vertraulich außerhalb des Repos auf.
+
+5. Nach der Klausur und spätere Termine
+
+  - Sichere die Abgaben, kontrolliere sie als Lehrkraft und beende den
+    Watcher mit Strg-C. Aktiviere mit coder users activate BENUTZERNAME nur
+    die Konten, die du für diese Prüfung gesperrt hast. Falls du den
+    IServ-Prüfungsmodus verwendet hast, hebe ihn nach der Abmeldung auf.
+  - Richte ein Backup der VM und der Workspace-Volumes auf getrenntem
+    Speicher ein. Teste die Wiederherstellung auf einem isolierten Host
+     (RESTORE.md). Richte einen verschlüsselten Abruf der Sicherungen von
+     Datenbank und .env auf einen externen Rechner ein (OPERATIONS.md,
+     Abschnitt 8). Sichere die OIDC-Konfiguration separat.
+  - Prüfe die offenen Aufgaben in README.md: Schul-DNS und Workspace-App,
+    Kapazität und Grafana-Alarmierung. Erneuere den CI-Token vor dem dort
+    genannten Ablaufdatum.

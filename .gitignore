@@ -18,6 +18,11 @@ logs_*/
 coder_log.txt
 # Erzeugte Zugangsdaten-PDFs (Klartext-Passwörter):
 coder-zugaenge-*.pdf
+# Prüfungs-Baseline/-Log (Namen, IP-Adressen):
+klausur-*.tsv
+klausur-*.log
+exam-*.tsv
+exam-*.log
 
 # Analyse-Artefakte (Screenshots, Build-Logs)
 auslastung/

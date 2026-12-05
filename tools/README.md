@@ -97,6 +97,49 @@ Build. `--from-json` liest offline `workspaces.json` und
 Voraussetzungen: `coder`, `curl`, `jq`, passender CLI-Login oder
 `CODER_URL` und `CODER_SESSION_TOKEN`.
 
+## Klausur: alte Workspaces überwachen
+
+Alte Workspaces vor der Prüfung erfassen und protokollierte Starts sichtbar
+machen. Das Skript ist im Normalbetrieb lesend; nur `stop --apply`
+stoppt Workspaces.
+
+```bash
+# Vor der Prüfung: alle vorhandenen Workspaces als "alt" festhalten.
+./tools/exam-workspaces.sh snapshot --out klausur-10a.tsv
+
+# Laufende alte Workspaces und Autostart-Pläne anzeigen.
+./tools/exam-workspaces.sh status --baseline klausur-10a.tsv
+
+# Alte Workspaces stoppen (ohne --apply nur anzeigen).
+./tools/exam-workspaces.sh stop --baseline klausur-10a.tsv --apply
+
+# Ab dem Snapshot: Start-Ereignisse alter Workspaces melden.
+./tools/exam-workspaces.sh watch --baseline klausur-10a.tsv \
+  --log klausur-10a.log
+```
+
+Neue Prüfungs-Workspaces erst **nach** dem Snapshot anlegen; sie sind
+nicht enthalten und lösen keinen Alarm aus. Der Alarm nennt Coder-Konto,
+IP, User-Agent, Workspace, Besitzer, Template, Build-Nummer und
+`build_reason` (`initiator`/`cli` = manuell, `autostart` = Zeitplan).
+Mit `--ignore-user <konto>` bleiben Audit-Ereignisse dieses Kontos außen
+vor. `--once` liefert Exit 0 ohne Alarm, Exit 1 bei einem Alarm und Exit 2,
+wenn Audit-Log oder Workspace-Status nicht abgefragt werden konnten.
+`--since` setzt den Prüfbeginn; ohne Angabe gilt die Dateizeit des
+Snapshots. Snapshot daher kurz vor der Prüfung anlegen oder `--since`
+auf den Prüfungsbeginn setzen.
+
+`status` zeigt auch `AUTOSTART`-Pläne. Solche Pläne vor der Prüfung
+entfernen, sonst startet ein alter Workspace ohne Schüleraktion. Der
+Watcher meldet den Start trotzdem, aber erst wenn er stattfindet.
+
+Die Baseline und das Log enthalten Namen und IP-Adressen. Sie sind
+Modus `600` und gehören nicht ins Repository. `watch` ersetzt keine
+harte Sperre: Wer alte Workspaces wirklich ausschließen will, sperrt
+die alten Konten für die Prüfungszeit oder nutzt den
+IServ-Prüfungsmodus. Details in
+[OPERATIONS.md](../OPERATIONS.md#12-klassenarbeiten-ohne-ki).
+
 ## Rollout-Vorabprüfung
 
 Vor dem Aktivieren neuer Template-Versionen auf dem Coder-Host als root.
@@ -107,8 +150,8 @@ sudo env DOMAIN_CODER=coder.ghse-unterricht.de ./tools/check-workspace-connectiv
 ```
 
 Das Skript prüft beide Relay-Sockets samt Rechten, dass Squid nur auf
-`127.0.0.1:3128` lauscht, den Docker-Adresspool und ein echtes
-Workspace-Netz (auch: liegt es im konfigurierten Pool?), die
+`127.0.0.1:3128` lauscht, den Docker-Adresspool und ein internes
+Testnetz (Bereich und Netzgröße), die
 UFW-SSH-Sperre für den Workspace-Pool, die DOCKER-USER-Sperren, das
 abgeschaltete KI-Gateway sowie echte Anfragen: Coder über den
 Relay-Socket, PyPI und Maven Central über den Paket-Proxy, und die
