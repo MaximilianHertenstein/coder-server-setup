@@ -195,7 +195,7 @@ S_ONLY_80_D='Status: active
 443/tcp                    ALLOW       Anywhere'
 S_POOL_OK='Status: active
 22/tcp                     DENY        172.16.0.0/12
-22/tcp                     DENY        10.201.0.0/16
+22/tcp                     DENY        198.18.0.0/16
 22/tcp                     ALLOW       Anywhere'
 S_POOL_MISSING='Status: active
 22/tcp                     DENY        172.16.0.0/12
@@ -279,20 +279,26 @@ grep -qF 'ufw insert 1 deny from 172.16.0.0/12' "${SETUP}" \
   || fail "B3a: insert-Zeile fehlt im Setup"
 
 # --- Workspace-Pool: eigene DENY-Regel vor dem allow ------------------------
-DOCKER_ADDRESS_POOL_BASE=10.201.0.0/16
+DOCKER_ADDRESS_POOL_BASE=198.18.0.0/16
 capture "${S_POOL_OK}" "${S_POOL_OK}" 0
 assert_rc 0 "Workspace-Pool: vorhandene DENY laeuft weiter"
-assert_out "Workspace-Pool 10.201.0.0/16 steht als DENY" \
+assert_out "Workspace-Pool 198.18.0.0/16 steht als DENY" \
   "Workspace-Pool: Abschlusscheck bestaetigt die DENY-Regel"
-assert_no_calls "insert 1 deny from 10.201.0.0/16" \
+assert_no_calls "insert 1 deny from 198.18.0.0/16" \
   "Workspace-Pool: vorhandene DENY wird nicht dupliziert"
 
 capture "${S_POOL_MISSING}" "${S_POOL_OK}" 0
 assert_rc 0 "Workspace-Pool: fehlende DENY wird ergaenzt"
-assert_calls "insert 1 deny from 10.201.0.0/16 to any port 22 proto tcp" \
+assert_calls "insert 1 deny from 198.18.0.0/16 to any port 22 proto tcp" \
   "Workspace-Pool: DENY wird gesetzt"
-assert_out "Workspace-Pool 10.201.0.0/16 steht als DENY" \
+assert_out "Workspace-Pool 198.18.0.0/16 steht als DENY" \
   "Workspace-Pool: Abschlusscheck nach dem Insert"
+S_POOL_OLD="Status: active
+22/tcp                     DENY        172.16.0.0/12
+22/tcp                     DENY        10.201.0.0/16
+22/tcp                     ALLOW       Anywhere"
+DOCKER_ADDRESS_POOL_OLD=10.201.0.0/16 capture "${S_POOL_OLD}" "${S_POOL_OK}" 0
+assert_no_calls "delete deny" "Workspace-Pool: alte DENY-Regeln bleiben beim Poolwechsel erhalten"
 unset DOCKER_ADDRESS_POOL_BASE
 
 # --- Abschlusscheck ---------------------------------------------------------
@@ -340,9 +346,9 @@ grep -qF 'ufw limit 22/tcp' "${SETUP}" \
   || pass "keine 'ufw limit 22/tcp'-Zeile (allow statt limit)"
 
 # Delete-Zaehlung: genau ZWEI Zeilen gesamt, EINE im Anwendungsblock.
-# (1) eigene alte limit-Regel (im Block), (2) Altbestands-Schleife fuer die
-# veralteten Grafana-3001-Regeln ausserhalb des Blocks – die einzige
-# erlaubte Quellregel-Ausnahme.
+# (1) eigene alte limit-Regel (im Block), (2) Altbestands-Schleife fuer die veralteten
+# Grafana-3001-Regeln ausserhalb des Blocks – die einzige erlaubte
+# Quellregel-Ausnahme.
 DEL_ALL="$(grep -cF 'ufw --force delete' "${SETUP}" || true)"
 DEL_APPLY="$(grep -cF 'ufw --force delete' "${WORK}/apply.sh" || true)"
 [ "${DEL_ALL}" -eq 2 ] && [ "${DEL_APPLY}" -eq 1 ] \

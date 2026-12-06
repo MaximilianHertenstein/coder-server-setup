@@ -11,9 +11,10 @@ und `PermitRootLogin prohibit-password`. Das Setup prüft mit `sshd -T`.
 Die SSH-Ports kommen aus der wirksamen Konfiguration. UFW verwendet
 `allow`, damit `limit` die geteilte Schul-NAT nicht drosselt. Zusätzlich
 sperrt das Setup den Docker-Adresspool der v3-Workspaces (Standard
-`10.201.0.0/16`) auf allen SSH-Ports; sonst erreicht ein Workspace den
-Host-SSH über sein Bridge-Gateway. Die Netzgrenze selbst liegt am
-Schulrouter; auf Hosts mit öffentlicher IP (z. B. Hetzner) ist
+`198.18.0.0/16`) auf allen SSH-Ports; sonst erreicht ein Workspace den
+Host-SSH über sein Bridge-Gateway. SSH-Sperren für frühere Pools bleiben
+beim Poolwechsel bestehen, weil Docker bestehende Netze nicht umnummeriert.
+Die Netzgrenze liegt am Schulrouter; auf Hosts mit öffentlicher IP (z. B. Hetzner) ist
 schlüsselbasierter SSH oder eine externe Quellbeschränkung Pflicht.
 Fail2ban sperrt nach 5 Fehlversuchen in 10 Minuten zunächst für eine
 Stunde. Default für `FAIL2BAN_IGNORE_IP`: `127.0.0.1/8 ::1`. Bei Bedarf
@@ -100,8 +101,9 @@ für Nutzer bleibt erforderlich.
   Internet und bindet als Host-Pfade nur `/run/coder-workspace-relay` und
   `/run/coder-package-relay` lesend ein. Der Host reserviert dafür einen
   eigenen Docker-Adresspool (`default-address-pools`, Standard
-  `10.201.0.0/16` mit `/24` pro Workspace); der Docker-Standardpool reicht
-  nur für wenige Netze. Der Bereich darf nicht im Schulnetz liegen.
+  `198.18.0.0/16` mit `/24` pro Workspace); der Docker-Standardpool reicht
+  nur für wenige Netze. Der Bereich darf nicht im Schulnetz liegen
+  oder eine On-Link-Route bzw. einen Nameserver des Hosts überlappen.
   Der Coder-Socket leitet fest zu Caddy auf `127.0.0.1:443` weiter; TLS
   wird mit dem regulären Coder-Hostnamen geprüft. Der Paket-Socket führt
   zu Squid auf `127.0.0.1:3128`, der ausschließlich PyPI und Maven Central

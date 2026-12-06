@@ -165,6 +165,8 @@ eigenes internes Docker-Netz. Der Docker-Standardpool reicht nur für
 etwa 15 Netze; danach scheitert der Start mit „all predefined address
 pools have been fully subnetted“. Das Setup legt deshalb
 `default-address-pools` in `/etc/docker/daemon.json` an (Standard
-`10.201.0.0/16`, `/24` pro Workspace = 256 Netze). Die Änderung wird
-erst nach `sudo systemctl restart docker` wirksam; laufende Container
-werden dabei kurz gestoppt.
+`198.18.0.0/16`, `/24` pro Workspace = 256 Netze). Überlappt der Pool
+eine On-Link-Route des Hosts oder einen Nameserver, bricht das Setup
+vor dem Schreiben ab. Die Änderung wird erst nach
+`sudo systemctl restart docker` wirksam; laufende Container werden dabei
+kurz gestoppt.

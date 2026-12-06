@@ -16,6 +16,8 @@ oidc.env
 # Server-/Client-Aufzeichnungen (können Session-Token enthalten):
 logs_*/
 coder_log.txt
+# Rohe Konsolen-/Diagnoseprotokolle (können Tokens und IP-Adressen enthalten):
+log_*.txt
 # Erzeugte Zugangsdaten-PDFs (Klartext-Passwörter):
 coder-zugaenge-*.pdf
 # Prüfungs-Baseline/-Log (Namen, IP-Adressen):

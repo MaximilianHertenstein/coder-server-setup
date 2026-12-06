@@ -361,7 +361,7 @@ Jeder laufende v3-Workspace bekommt ein eigenes internes Docker-Netz.
 vergeben große Subnetze. Sind alle verfügbaren Netze belegt, bricht der
 Workspace-Start mit „all predefined address pools have been fully
 subnetted“ ab. Das Setup ergänzt deshalb `default-address-pools` in
-`/etc/docker/daemon.json` (Standard `10.201.0.0/16`, `/24` pro Workspace,
+`/etc/docker/daemon.json` (Standard `198.18.0.0/16`, `/24` pro Workspace,
 256 Netze). Bei laufenden Containern startet das Setup Docker nicht
 automatisch neu. Jeder Setup-Lauf meldet einen Fehler, solange der
 Daemon den eingetragenen Pool noch nicht verwendet. Dann im Wartungsfenster
@@ -369,12 +369,27 @@ Daemon den eingetragenen Pool noch nicht verwendet. Dann im Wartungsfenster
 Stack und Workspace-Netze danach mit der [Vorabprüfung](tools/README.md#rollout-vorabprüfung)
 und den [Betriebschecks](#5-gesundheit-prüfen) abnehmen.
 
-Der Bereich darf nicht im Schulnetz liegen. Vor dem ersten Eintrag kann
-`DOCKER_ADDRESS_POOL_BASE` in `setup.conf` oder als Umgebungsvariable
-gesetzt werden (z. B. `10.202.0.0/16`). Ein bestehender Eintrag in
-`/etc/docker/daemon.json` hat Vorrang. Das Setup unterstützt genau einen
-privaten IPv4-Pool in `10.0.0.0/8` oder `192.168.0.0/16` mit mindestens
-128 Netzen.
+Die Schul-VM hat `10.0.0.0/8` direkt am LAN-Interface. Docker
+überspringt Subnetze, die mit On-Link-Routen oder Nameservern
+kollidieren. Im Pool `10.201.0.0/16` bleiben dort keine Netze übrig;
+der Daemon kann die Default-Bridge nicht anlegen. Das Setup weist
+auch Teilüberlappungen vor dem Schreiben ab. `198.18.0.0/16` liegt
+im IANA-Benchmarkbereich außerhalb von `10.0.0.0/8`. Ob die Schule
+diesen Bereich anderweitig nutzt, vor dem Rollout mit der Schul-IT
+klären.
+
+Basis und Subnetzgröße lassen sich einzeln in `setup.conf` oder als
+Umgebungsvariablen setzen. Fehlt eine Angabe, übernimmt das Setup den
+jeweiligen Wert aus `/etc/docker/daemon.json`. Für die Schul-VM alte
+Pool-Angaben in `setup.conf` entfernen oder auf `198.18.0.0/16` und `24`
+ändern, damit der nächste Lauf den alten Pool nicht wieder einträgt.
+Das Setup unterstützt genau einen IPv4-Pool in `10.0.0.0/8`,
+`192.168.0.0/16` oder `198.18.0.0/15` mit mindestens 128 Netzen. Der
+Bereich darf nicht im Schulnetz liegen. Docker nummeriert bestehende
+Netze bei einem Poolwechsel nicht um; auch die alten SSH-DENY-Regeln
+bleiben bestehen. Bei einer Neuinstallation kann das Compose-Netz im
+Workspace-Pool liegen; dann `CODER_PROXY_TRUSTED_ORIGINS` auf das
+Compose-Subnetz erweitern.
 
 Je Template zunächst einen Test-Workspace starten. Editor,
 Dateibrowser, Unterrichtscode und private App-Ports prüfen. Im

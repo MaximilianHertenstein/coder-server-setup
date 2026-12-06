@@ -454,10 +454,6 @@ apt_install --no-upgrade docker-ce docker-ce-cli containerd.io docker-buildx-plu
 
 # Loggrößen daemonweit begrenzen, damit auch Container außerhalb von
 # Compose nicht die Platte füllen. Vorhandene Log-Einstellungen bleiben.
-# Pro v3-Workspace ein internes Netz: Docker vergibt aus dem /16 bis zu
-# 256 /24-Netze, statt weniger großer Netze aus den Standardpools.
-: "${DOCKER_ADDRESS_POOL_BASE:=10.201.0.0/16}"
-: "${DOCKER_ADDRESS_POOL_SIZE:=24}"
 DAEMON_JSON="/etc/docker/daemon.json"
 DOCKER_DAEMON_CHANGED=0
 if [ -f "${DAEMON_JSON}" ]; then
@@ -482,7 +478,7 @@ else
 fi
 
 # Adresspool validieren und ergänzen. Jeder laufende Workspace braucht ein
-# Netz. Die SSH-Sperre deckt genau einen Pool ab; ein vorhandener hat Vorrang.
+# Netz. Vorhandene Werte gelten, wenn dafür kein neuer Wert gesetzt ist.
 if ! pool_config=$(jq -er '
   .["default-address-pools"] as $p
   | if $p == null or $p == [] then ""
@@ -494,9 +490,12 @@ if ! pool_config=$(jq -er '
   echo "Fehler: default-address-pools in ${DAEMON_JSON} prüfen (genau ein Pool)." >&2
   exit 1
 fi
-if [ -n "${pool_config}" ]; then
-  IFS=$'\t' read -r DOCKER_ADDRESS_POOL_BASE DOCKER_ADDRESS_POOL_SIZE <<< "${pool_config}"
-fi
+IFS=$'\t' read -r _pool_existing_base _pool_existing_size <<< "${pool_config}"
+: "${DOCKER_ADDRESS_POOL_BASE:=${_pool_existing_base}}"
+: "${DOCKER_ADDRESS_POOL_SIZE:=${_pool_existing_size}}"
+# Bis zu 256 /24-Netze im IANA-Benchmarkbereich, außerhalb von 10/8.
+: "${DOCKER_ADDRESS_POOL_BASE:=198.18.0.0/16}"
+: "${DOCKER_ADDRESS_POOL_SIZE:=24}"
 
 if ! pool_bits=$(python3 -c '
 from ipaddress import IPv4Network
@@ -509,10 +508,10 @@ try:
         raise ValueError
 except ValueError:
     sys.exit("Fehler: Adresspool braucht ein kanonisches IPv4-CIDR und eine ganzzahlige Größe.")
-if any(pool.overlaps(IPv4Network(net)) for net in ("127.0.0.0/8", "172.16.0.0/12")):
-    sys.exit("Fehler: Adresspool überlappt den Coder-Proxy-Vertrauensbereich.")
-if not any(pool.subnet_of(IPv4Network(net)) for net in ("10.0.0.0/8", "192.168.0.0/16")):
-    sys.exit("Fehler: Adresspool muss in 10.0.0.0/8 oder 192.168.0.0/16 liegen.")
+if any(pool.overlaps(IPv4Network(net)) for net in ("127.0.0.0/8", "172.16.0.0/12", "169.254.0.0/16")):
+    sys.exit("Fehler: Adresspool überlappt einen reservierten Bereich (Loopback, Coder-Proxy oder Link-Local).")
+if not any(pool.subnet_of(IPv4Network(net)) for net in ("10.0.0.0/8", "192.168.0.0/16", "198.18.0.0/15")):
+    sys.exit("Fehler: Adresspool muss in 10.0.0.0/8, 192.168.0.0/16 oder 198.18.0.0/15 liegen.")
 bits = int(size) - pool.prefixlen
 if bits < 7 or int(size) > 30:
     sys.exit("Fehler: Adresspool braucht mindestens 128 Netze mit mindestens vier Adressen pro Netz.")
@@ -520,17 +519,19 @@ print(bits)
 ' "${DOCKER_ADDRESS_POOL_BASE}" "${DOCKER_ADDRESS_POOL_SIZE}"); then
   exit 1
 fi
-# Warnen, wenn der Pool eine bestehende Host-Route überlappt. Eine breite
-# 10/8-Route allein beweist keine Nutzung; der Betreiber entscheidet.
-if command -v ip > /dev/null 2>&1 && command -v python3 > /dev/null 2>&1; then
-  _pool_overlap=$(ip -j route 2> /dev/null | python3 -c '
+# Docker überspringt kollidierende Subnetze. Ist der gesamte Pool belegt,
+# kann der Start an der Default-Bridge scheitern (moby/moby#51863).
+# Das Setup lehnt auch Teilüberlappungen ab, damit der ganze Pool nutzbar ist.
+if ! _pool_overlap=$(ip -j -4 route | python3 -c '
 import ipaddress, json, sys
 pool = ipaddress.ip_network(sys.argv[1], strict=False)
 bad = []
 for route in json.load(sys.stdin):
     dst = route.get("dst")
     dev = route.get("dev", "")
-    if not dst or dst == "default" or dev.startswith(("br-", "docker", "veth")):
+    if not dst or dst == "default" or route.get("scope") != "link" or "gateway" in route:
+        continue
+    if dev.startswith(("br-", "docker", "veth")):
         continue
     try:
         net = ipaddress.ip_network(dst, strict=False)
@@ -538,12 +539,31 @@ for route in json.load(sys.stdin):
         continue
     if pool.overlaps(net):
         bad.append(f"{net} ({dev})")
-print(", ".join(bad))' "${DOCKER_ADDRESS_POOL_BASE}" 2> /dev/null || true)
-  if [ -n "${_pool_overlap}" ]; then
-    warn "Docker-Adresspool ${DOCKER_ADDRESS_POOL_BASE} überlappt Host-Route(n): ${_pool_overlap} – prüfen, ob das Schulnetz den Bereich nutzt."
-  fi
+try:
+    with open("/etc/resolv.conf") as resolv:
+        for line in resolv:
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == "nameserver":
+                try:
+                    ip = ipaddress.ip_address(parts[1])
+                except ValueError:
+                    continue
+                if ip.version == 4 and ip in pool:
+                    bad.append(f"{ip}/32 (Nameserver)")
+except OSError:
+    pass
+print(", ".join(bad))
+' "${DOCKER_ADDRESS_POOL_BASE}"); then
+  echo "Fehler: Host-Routen nicht lesbar; Docker-Adresspool nicht prüfbar." >&2
+  exit 1
 fi
-if [ -z "${pool_config}" ]; then
+if [ -n "${_pool_overlap}" ]; then
+  echo "Fehler: Docker-Adresspool ${DOCKER_ADDRESS_POOL_BASE} überlappt ${_pool_overlap}." >&2
+  echo "Freien Bereich in setup.conf oder mit sudo env DOCKER_ADDRESS_POOL_BASE=... ./setup-coder.sh setzen." >&2
+  exit 1
+fi
+if [ "${DOCKER_ADDRESS_POOL_BASE}" != "${_pool_existing_base}" ] ||
+   [ "${DOCKER_ADDRESS_POOL_SIZE}" != "${_pool_existing_size}" ]; then
   MANAGED_TMP=$(mktemp "${DAEMON_JSON}.tmp.XXXXXX")
   jq --arg base "${DOCKER_ADDRESS_POOL_BASE}" --argjson size "${DOCKER_ADDRESS_POOL_SIZE}" \
     '.["default-address-pools"] = [{base: $base, size: $size}]' \
@@ -553,7 +573,7 @@ if [ -z "${pool_config}" ]; then
   mv -f "${MANAGED_TMP}" "${DAEMON_JSON}"
   MANAGED_TMP=""
   DOCKER_DAEMON_CHANGED=1
-  echo "Docker-Adresspool ergänzt: ${DOCKER_ADDRESS_POOL_BASE} mit /${DOCKER_ADDRESS_POOL_SIZE} ($((1 << pool_bits)) Netze)."
+  echo "Docker-Adresspool gesetzt: ${DOCKER_ADDRESS_POOL_BASE} mit /${DOCKER_ADDRESS_POOL_SIZE} ($((1 << pool_bits)) Netze)."
 fi
 # Die Optionen liest der Daemon nur beim Start. Neu starten nur, wenn WIR die
 # Datei gerade geschrieben haben – und nur, wenn GAR KEINE Container laufen
@@ -571,9 +591,12 @@ if [ "${DOCKER_DAEMON_CHANGED}" -eq 1 ]; then
     echo "Docker-Daemon neu gestartet – Log-Limit und Adresspool gelten ab jetzt."
   fi
 fi
-if ! docker info --format '{{json .DefaultAddressPools}}' | jq -e \
+if ! active_pool=$(docker info --format '{{json .DefaultAddressPools}}'); then
+  fail "Docker-Daemon ist nicht erreichbar oder der aktive Adresspool ist nicht abfragbar. 'sudo systemctl status docker' und 'sudo journalctl -u docker -n 80' prüfen; danach Setup erneut starten."
+  exit 1
+elif ! jq -e \
     --arg base "${DOCKER_ADDRESS_POOL_BASE}" --argjson size "${DOCKER_ADDRESS_POOL_SIZE}" \
-    '. == [{Base: $base, Size: $size}]' > /dev/null; then
+    '. == [{Base: $base, Size: $size}]' <<< "${active_pool}" > /dev/null; then
   fail "Docker-Adresspool ist nicht wie konfiguriert aktiv – im Wartungsfenster 'sudo systemctl restart docker' ausführen und Setup erneut starten. Falls der Fehler bleibt: Docker-Version und Daemon-Optionen prüfen."
 fi
 
@@ -1650,6 +1673,7 @@ for _ssh_p in ${SSHD_PORTS}; do
   if ! ufw_has "${_ssh_p}/tcp" DENY "${DOCKER_ADDRESS_POOL_BASE}"; then
     ufw insert 1 deny from "${DOCKER_ADDRESS_POOL_BASE}" to any port "${_ssh_p}" proto tcp
   fi
+  # Alte DENY-Regeln bleiben: Docker ändert bestehende Netze beim Poolwechsel nicht.
   ufw allow "${_ssh_p}/tcp"
 done
 # Eigene Altregel aus der limit-Ära entfernen – allow steht bereits, also

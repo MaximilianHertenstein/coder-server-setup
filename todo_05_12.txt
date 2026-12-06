@@ -1,6 +1,9 @@
 Schulserver: Nacharbeiten vom 05.12.2026
 Klausur: Montag, 07.12.2026
 
+Für den aktuellen Ablauf und die Wiederherstellung bei einem Docker-Ausfall
+gilt todo_06_12.txt.
+
 Führe das Setup per SSH auf der Schul-VM aus. Prüfe danach, ob Docker den
 neuen Adresspool nutzt und die Firewall SSH aus dem Workspace-Netz sperrt.
 Zuletzt standen 51 Workspaces wegen des erschöpften Pools auf „Fehler“,
@@ -41,36 +44,66 @@ Zuletzt standen 51 Workspaces wegen des erschöpften Pools auf „Fehler“,
   die Volumes und die regulären Workspaces bestehen. Für dieses Update
   brauchst du weder einen Reset noch Docker-Prune.
 
-  Wenn in der vorhandenen setup.conf ACME_EMAIL gesetzt ist:
+  Wichtig: Die Schul-VM hat `10.0.0.0/8` als On-Link-Route am LAN-
+  Interface. Docker 29 startet nicht, wenn der Workspace-Pool darin liegt.
+  Der bisherige Pool `10.201.0.0/16` ist deshalb unbrauchbar. Prüfe das mit:
 
-    ./setup-coder.sh
+    ip -4 route | grep 'scope link'
 
-  Sonst gib Domain und ACME-Kontakt beim Aufruf an:
+  Erwartet: `10.0.0.0/8 dev ens18 ... scope link`. Deshalb den Pool
+  ausdrücklich auf `198.18.0.0/16` setzen. Der gesetzte Wert ersetzt den
+  alten Eintrag in `/etc/docker/daemon.json`:
 
-    DOMAIN_CODER=coder.ghse-unterricht.de ACME_EMAIL=hert@ghse.de ./setup-coder.sh
+    DOMAIN_CODER=coder.ghse-unterricht.de ACME_EMAIL=hert@ghse.de \
+      DOCKER_ADDRESS_POOL_BASE=198.18.0.0/16 ./setup-coder.sh
 
-  Lass eine bestehende setup.conf unverändert. Verwende auf der Schul-VM
-  die produktive ACME-CA. Warnt das Setup, dass sich der neue Pool mit einer
-  Host-Route überschneidet, kläre den Bereich mit dem Netzwerkadmin, bevor
-  du ihn aktivierst.
+  Wenn in der vorhandenen setup.conf ACME_EMAIL gesetzt ist, reicht:
 
-  Wenn das Setup mit Exit 0 und ohne [FEHLER] endet, geh zu Schritt 3.
-  Wenn es meldet „Docker-Adresspool ist nicht wie konfiguriert aktiv“, ist
-  ein Docker-Neustart nötig. Kläre zuerst alle weiteren Fehler. Stoppe die
+    DOCKER_ADDRESS_POOL_BASE=198.18.0.0/16 ./setup-coder.sh
+
+  Lass eine bestehende setup.conf sonst unverändert. Verwende auf der
+  Schul-VM die produktive ACME-CA.
+
+  Der erste Lauf schreibt den neuen Pool und endet voraussichtlich mit
+  „Docker-Adresspool ist nicht wie konfiguriert aktiv“. Das ist erwartet,
+  solange Docker noch mit der alten Konfiguration läuft. Stoppe die
   laufenden Workspaces in Coder und prüfe mit docker ps, welche anderen
   Container laufen. Starte Docker im Wartungsfenster einmal neu:
 
+    systemctl reset-failed docker
     systemctl restart docker
     docker info --format '{{json .DefaultAddressPools}}'
     docker compose -f /opt/coder/docker-compose.yml ps
+    docker exec coder getent hosts postgres
 
-  docker info soll für den Standardpool [{"Base":"10.201.0.0/16","Size":24}]
-  anzeigen. Führe denselben Setup-Befehl noch einmal aus. Geh erst zu
-  Schritt 3, wenn das Setup mit Exit 0 und ohne [FEHLER] endet. Bleibt
-  der Fehler, prüfe den Zustand und das Docker-Journal:
+  docker info muss [{"Base":"198.18.0.0/16","Size":24}] anzeigen, und
+  getent muss eine Postgres-IP liefern. Fehlt die Auflösung, Container und
+  Netz ohne Datenverlust neu aufbauen (`down` ohne `-v` lässt Volumes stehen):
+
+    cd /opt/coder
+    docker compose down
+    docker compose up -d
+    docker exec coder getent hosts postgres
+
+  Führe danach denselben Setup-Befehl noch einmal aus. Geh erst zu Schritt 3,
+  wenn das Setup mit Exit 0 und ohne [FEHLER] endet. Bleibt der Fehler,
+  prüfe den Zustand und das Docker-Journal:
 
     docker compose -f /opt/coder/docker-compose.yml ps
     journalctl -u docker -n 60 --no-pager
+
+  Falls Docker gar nicht startet und das Setup deshalb nicht durchläuft,
+  entferne den alten Pool zuerst von Hand und starte Docker neu:
+
+    cp -a /etc/docker/daemon.json /root/daemon.json.vor-pool-fix
+    jq 'del(."default-address-pools")' /root/daemon.json.vor-pool-fix \
+      > /etc/docker/daemon.json
+    systemctl reset-failed docker
+    systemctl restart docker
+
+  Danach den Setup-Befehl mit `DOCKER_ADDRESS_POOL_BASE=198.18.0.0/16`
+  erneut ausführen. Die alte UFW-DENY-Regel für `10.201.0.0/16` bleibt
+  erhalten, da bestehende Docker-Netze ihre Adressen behalten.
 
 3. Funktion im Schulnetz prüfen
 
