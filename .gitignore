@@ -18,6 +18,7 @@ logs_*/
 coder_log.txt
 # Rohe Konsolen-/Diagnoseprotokolle (können Tokens und IP-Adressen enthalten):
 log_*.txt
+coder_log_*.txt
 # Erzeugte Zugangsdaten-PDFs (Klartext-Passwörter):
 coder-zugaenge-*.pdf
 # Prüfungs-Baseline/-Log (Namen, IP-Adressen):
