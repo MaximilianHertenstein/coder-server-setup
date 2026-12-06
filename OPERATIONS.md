@@ -324,7 +324,9 @@ Alte Workspaces vorher mit
 erfassen: Snapshot anlegen, laufende alte Workspaces stoppen,
 Autostart-Pläne entfernen und `watch` mit Log ab Snapshot laufen
 lassen. Der Watcher meldet protokollierte Starts mit Konto, IP und Workspace.
-Neue Prüfungs-Workspaces erst nach dem Snapshot anlegen. Wer hart
+Neue Prüfungs-Workspaces erst nach dem Snapshot anlegen. Vorher muss
+`status` für die alten Workspaces `laufend/startend: 0, mit Autostart: 0`
+melden; `stop` ohne `--apply` zeigt die Auswahl nur an. Wer hart
 sperren will, sperrt die alten Konten für die Prüfungszeit
 (`coder users suspend <konto>`) und aktiviert sie danach wieder; ohne
 diesen Schritt bleibt die Überwachung eine Erkennung, keine Sperre.

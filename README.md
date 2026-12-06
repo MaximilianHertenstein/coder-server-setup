@@ -71,15 +71,19 @@ Pool-Fehler erneut gestartet; Volume und Testdatei blieben erhalten.
 Ein Coder-Dump wurde in einen separaten PostgreSQL-Container eingespielt;
 Konten- und Workspace-Anzahlen stimmen überein.
 
+Schulserver 2026-12-06: Pool `198.18.0.0/16` aktiv, Vorabprüfung 16/16,
+SSH und IServ mit Testkonten geprüft, ein zuvor fehlgeschlagener Workspace
+gestartet. Alle 83 Workspaces stehen auf `stopped`.
+
 ## Offene Punkte – wer macht was
 
 | Aufgabe | Wer | Anleitung |
 |---|---|---|
 | Proxmox-Backup um 02:00 auf anderem Storage/Host einrichten. Workspace-Volumes einbeziehen und den Restore samt VM-Boot, Login und Wiederherstellungszeit prüfen. Restore/Reset unter Last separat auf dem Testhost proben. | Betreiber | [Restore](RESTORE.md) |
 | Verschlüsselten monatlichen Offsite-Pull für Datenbank und `.env` einrichten. | Betreiber | [Backup](OPERATIONS.md#8-backup) |
-| Echte Workspace-App vom Schulnetz aus öffnen: Wildcard-DNS, Zertifikat, Agent und Hairpin prüfen. Labels und Volumes für eine Reset-Probe inventarisieren. | Betreiber | [Abnahme](OPERATIONS.md#erstkonto-und-abnahme), [Reset](OPERATIONS.md#komplett-reset) |
+| Workspace-App vom Schulnetz aus ist mit eigenem Konto geprüft (DNS, Zertifikat, Agent, Editor). Offen: Labels und Volumes für eine Reset-Probe inventarisieren. | Betreiber | [Reset](OPERATIONS.md#komplett-reset) |
 | Container-DNS mit Schul-Resolvern reparieren, danach Template-Workarounds entfernen. | Betreiber | [Docker-DNS](TROUBLESHOOTING.md#b7-workspace-agent-app-502404-oder-leerer-editor) |
-| Paket-Proxy (PyPI, Maven) mit dem Setup ausrollen und im Schulnetz abnehmen: `pip install`, `mvn` ohne `-o`, fremde Ziele 403. Vor dem Template-Push `tools/check-workspace-connectivity.sh` laufen lassen. | Betreiber | [Netzlose Workspaces](OPERATIONS.md#13-unterrichts-workspaces-ohne-internetzugang) |
+| Paket-Proxy ist auf dem Schulserver ausgerollt; Vorabprüfung 16/16. Offen: `pip install` und `mvn` ohne `-o` aus einem Schul-Workspace prüfen; fremde Ziele müssen 403 liefern. | Betreiber | [Netzlose Workspaces](OPERATIONS.md#13-unterrichts-workspaces-ohne-internetzugang) |
 | Für Klassenarbeiten Rechner, benötigte Programme und Abgabe festlegen. Falls Coder benötigt wird: getrennten Prüfungszugang absichern und aus dem Prüfungsraum abnehmen. | Lehrkraft + Betreiber + Netzwerkadmin | [Klassenarbeiten](OPERATIONS.md#12-klassenarbeiten-ohne-ki) |
 | Bei leeren Editorseiten Zeitpunkt sowie Agent-/App-Status erfassen. | Betreiber | [Workspace-Diagnose](tools/README.md#pseudonymisierte-diagnose) |
 | IServ meldet `invalid_grant` beim Refresh: Login- und Fehlerzeit vergleichen. | Betreiber + IServ-Admin | [OIDC-Refresh](TROUBLESHOOTING.md#b12-iserv-refresh-invalid_grant) |
