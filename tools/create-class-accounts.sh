@@ -25,15 +25,6 @@ RESET=0
 DRY_RUN=0
 OUT_DIR="$PWD"
 
-die() {
-  printf 'Fehler: %s\n' "$*" >&2
-  exit 1
-}
-
-warn() {
-  printf 'Warnung: %s\n' "$*" >&2
-}
-
 usage() {
   cat <<'EOF'
 Legt Coder-Konten für eine Klasse an und erzeugt ein PDF mit Zugangsdaten.
@@ -63,10 +54,6 @@ Erzeugte Namen: <klasse>-01, <klasse>-02, ...
 E-Mails:        <name>@<email-domain>
 Passwörter:     14 Zeichen, ohne 0/O, 1/l/I
 EOF
-}
-
-need_arg() {
-  [ "$#" -ge 2 ] || die "Option $1 braucht einen Wert"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -126,9 +113,6 @@ done
 command -v typst > /dev/null 2>&1 \
   || die "typst fehlt (für das PDF). Installation: https://typst.app/"
 
-: "${CODER_URL:=https://coder.ghse-unterricht.de}"
-CODER_URL=${CODER_URL%/}
-
 if [ "$DRY_RUN" -eq 0 ]; then
   command -v curl > /dev/null 2>&1 || die "curl fehlt"
   command -v jq > /dev/null 2>&1 || die "jq fehlt"
@@ -161,57 +145,18 @@ EMAIL_DOMAIN=${EMAIL_DOMAIN,,}
 
 mkdir -p "$OUT_DIR" || die "Zielverzeichnis '$OUT_DIR' lässt sich nicht anlegen"
 
-TMPDIR=$(mktemp -d)
-chmod 700 "$TMPDIR"
+class_workdir
 ROWS_ALL="$TMPDIR/rows-all.tsv"
 ROWS_OK="$TMPDIR/rows-ok.tsv"
 TYP="$TMPDIR/accounts.typ"
 CHECK_PDF="$TMPDIR/check.pdf"
-BODY="$TMPDIR/body.json"
-CFG="$TMPDIR/curl.cfg"
-: > "$ROWS_ALL"
 : > "$ROWS_OK"
-: > "$BODY"
 
-cleanup() {
-  local f
-  for f in "$ROWS_ALL" "$ROWS_OK" "$TYP" "$CHECK_PDF" "$BODY" "$CFG"; do
-    [ -e "$f" ] || continue
-    if command -v shred > /dev/null 2>&1; then
-      shred -u "$f" 2> /dev/null || rm -f "$f"
-    else
-      rm -f "$f"
-    fi
-  done
-  rm -rf "$TMPDIR"
-}
-trap cleanup EXIT
-
-gen_password() {
-  local pw
-  pw=$(LC_ALL=C tr -dc "$PASSWORD_CHARSET" < /dev/urandom 2> /dev/null \
-    | head -c "$PASSWORD_LENGTH" || true)
-  [ "${#pw}" -eq "$PASSWORD_LENGTH" ] \
-    || die "Passwort konnte nicht erzeugt werden"
-  printf '%s' "$pw"
-}
-
-typst_escape() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
-}
-
-write_typst() {
-  local rows=$1 out=$2 banner=$3 n
-  n=$(wc -l < "$rows" | tr -d ' ')
-  local esc_url esc_class u e p
-  esc_url=$(typst_escape "$CODER_URL")
-  esc_class=$(typst_escape "$CLASS")
-  {
-    printf '#let cls = "%s"\n' "$esc_class"
-    printf '#let url = "%s"\n' "$esc_url"
-    printf '#let datum = "%s"\n' "$(date '+%d.%m.%Y')"
-    printf '#let total = %s\n' "$n"
-    cat <<'TYP'
+# Passwörter bleiben in der geschützten TSV-Datei, außerhalb des Typst-Quelltexts.
+cat > "$TYP" <<'TYP'
+#let accounts = csv(sys.inputs.rows, delimiter: "\t")
+#let cls = sys.inputs.cls
+#let url = sys.inputs.url
 #set page(
   paper: "a4",
   margin: (x: 1.4cm, y: 1.2cm),
@@ -252,110 +197,81 @@ write_typst() {
     stroke: 0.6pt + luma(155),
   )[#body]
 }
-#let header(total, datum) = [
+#let header = [
   #align(center)[#text(size: 15pt, weight: "bold", fill: accent)[Coder-Zugänge Klasse #cls]]
   #v(2pt)
-  #align(center)[#text(size: 8pt, fill: luma(95))[#total Konten · #datum · #url]]
+  #align(center)[#text(size: 8pt, fill: luma(95))[#accounts.len() Konten · #sys.inputs.datum · #url]]
+  #if sys.inputs.preview == "1" {
+    v(4pt)
+    align(center, text(size: 8.5pt, fill: rgb("#b00020"), weight: "bold")[VORSCHAU – keine Konten angelegt])
+  }
 ]
+#for (index, group) in accounts.chunks(16).enumerate() {
+  if index > 0 { pagebreak() }
+  let full = group.len() == 16
+  let cards = grid(
+    columns: (1fr, 1fr), column-gutter: 14pt,
+    rows: if full { (1fr,) * 8 } else { (auto,) },
+    row-gutter: if full { 16pt } else { 18pt },
+    ..group.map(row => card(..row, stretch: full)),
+  )
+  if full {
+    block(height: 100%, grid(rows: (auto, 1fr), [#header #v(8pt)], cards))
+  } else {
+    header
+    v(10pt)
+    cards
+  }
+}
 TYP
-    local -a lines=()
-    mapfile -t lines < "$rows"
-    local total_lines=${#lines[@]} start count i per_page=16
-    for ((start = 0; start < total_lines; start += per_page)); do
-      count=$((total_lines - start))
-      [ "$count" -gt "$per_page" ] && count=$per_page
-      if [ "$start" -gt 0 ]; then
-        printf '#pagebreak()\n'
-      fi
-      if [ "$count" -eq "$per_page" ]; then
-        printf '#block(height: 100%%)[\n#grid(\n  rows: (auto, 1fr),\n  [\n'
-        printf '#header(total, datum)\n'
-        if [ "$banner" -eq 1 ]; then
-          printf '#v(4pt)\n#align(center)[#text(size: 8.5pt, fill: rgb("#b00020"), weight: "bold")[VORSCHAU – keine Konten angelegt]]\n'
-        fi
-        printf '#v(8pt)\n  ],\n  [\n#grid(\n  columns: (1fr, 1fr),\n  rows: (1fr,) * 8,\n  column-gutter: 14pt,\n  row-gutter: 16pt,\n'
-      else
-        printf '#header(total, datum)\n'
-        if [ "$banner" -eq 1 ]; then
-          printf '#v(4pt)\n#align(center)[#text(size: 8.5pt, fill: rgb("#b00020"), weight: "bold")[VORSCHAU – keine Konten angelegt]]\n'
-        fi
-        printf '#v(10pt)\n#grid(\n  columns: (1fr, 1fr),\n  column-gutter: 14pt,\n  row-gutter: 18pt,\n'
-      fi
-      for ((i = start; i < start + count; i++)); do
-        IFS=$'\t' read -r u e p <<< "${lines[i]}"
-        if [ "$count" -eq "$per_page" ]; then
-          printf '  card("%s", "%s", "%s", stretch: true),\n' \
-            "$(typst_escape "$u")" "$(typst_escape "$e")" "$(typst_escape "$p")"
-        else
-          printf '  card("%s", "%s", "%s"),\n' \
-            "$(typst_escape "$u")" "$(typst_escape "$e")" "$(typst_escape "$p")"
-        fi
-      done
-      if [ "$count" -eq "$per_page" ]; then
-        printf ')\n  ],\n)\n]\n'
-      else
-        printf ')\n'
-      fi
-    done
-  } > "$out"
+
+compile_pdf() {
+  typst compile --input "rows=${1##*/}" --input "cls=$CLASS" --input "url=$CODER_URL" \
+    --input "datum=$(date '+%d.%m.%Y')" --input "preview=$DRY_RUN" "$TYP" "$CHECK_PDF" >/dev/null
 }
 
 width=2
 [ "${#COUNT}" -gt "$width" ] && width=${#COUNT}
 
-# Alle geplanten Zeilen zuerst erzeugen; so lässt sich das PDF vor dem
-# ersten API-Aufruf einmal probehalber bauen.
-i=1
-while [ "$i" -le "$COUNT" ]; do
-  num=$(printf "%0${width}d" "$i")
-  user="${CLASS}-${num}"
-  email="${user}@${EMAIL_DOMAIN}"
-  pw=$(gen_password)
-  printf '%s\t%s\t%s\n' "$user" "$email" "$pw" >> "$ROWS_ALL"
-  i=$((i + 1))
-done
+# Ein Zufallsstrom pro Klasse. Bei zu wenig Zeichen vor jedem API-Aufruf abbrechen.
+for ((i=1; i<=COUNT; i++)); do
+  printf -v user '%s-%0*d' "$CLASS" "$width" "$i"
+  IFS= read -r -N "$PASSWORD_LENGTH" pw || die "Passwort konnte nicht erzeugt werden"
+  printf '%s\t%s@%s\t%s\n' "$user" "$user" "$EMAIL_DOMAIN" "$pw"
+done < <(LC_ALL=C tr -dc "$PASSWORD_CHARSET" < /dev/urandom) > "$ROWS_ALL"
 
 # Typst vor jedem Serverzugriff testen: ein kaputtes PDF darf nicht erst
 # nach dem Anlegen der Konten auffallen.
-write_typst "$ROWS_ALL" "$TYP" 0
-typst compile "$TYP" "$CHECK_PDF" > /dev/null \
-  || die "PDF-Vorschau konnte nicht erzeugt werden (typst)"
-
-ORG=""
-if [ "$DRY_RUN" -eq 0 ]; then
-  class_login
-  ORG=$(jq -r '.organization_ids[0] // empty' "$BODY" 2> /dev/null || true)
-  [ -n "$ORG" ] || die "Keine Organisation im Benutzerkonto gefunden"
-fi
+compile_pdf "$ROWS_ALL" || die "PDF-Vorschau konnte nicht erzeugt werden (typst)"
 
 created=0
 skipped=0
 failed=0
 
 if [ "$DRY_RUN" -eq 0 ]; then
+  class_login
+  ORG=$(jq -er '.organization_ids[0] | strings | select(length > 0)' "$BODY") || die "Keine Organisation im Benutzerkonto gefunden"
   while IFS=$'\t' read -r user email pw; do
     code=$(api GET "/api/v2/users/$user")
     case "$code" in
       200)
-        if [ "$RESET" -eq 1 ]; then
-          if ! target=$(class_targets "$user") || [ -z "$target" ]; then
-            warn "Passwort für $user nicht geändert: Konto nicht eindeutig als Klassenkonto erkannt."
-            failed=$((failed + 1))
-            continue
-          fi
-          IFS=$'\t' read -r id user email <<< "$target"
-          payload=$(printf '%s' "$pw" | jq -Rs '{password:.}')
-          code=$(api PUT "/api/v2/users/$id/password" "$payload")
-          if [ "$code" = "204" ] || [ "$code" = "200" ]; then
-            printf '%s\t%s\t%s\n' "$user" "$email" "$pw" >> "$ROWS_OK"
-            created=$((created + 1))
-          else
-            warn "Passwort für $user nicht gesetzt (HTTP $code)"
-            failed=$((failed + 1))
-          fi
-        else
+        if [ "$RESET" -eq 0 ]; then
           warn "Existiert bereits, übersprungen: $user (--reset setzt ein neues Passwort)"
           skipped=$((skipped + 1))
+          continue
+        fi
+        if ! target=$(class_targets "$user") || [ -z "$target" ]; then
+          warn "Passwort für $user nicht geändert: Konto nicht eindeutig als Klassenkonto erkannt."
+          failed=$((failed + 1))
+          continue
+        fi
+        IFS=$'\t' read -r id user email <<< "$target"
+        payload=$(printf '%s' "$pw" | jq -Rs '{password:.}')
+        code=$(api PUT "/api/v2/users/$id/password" "$payload")
+        if [ "$code" != 204 ] && [ "$code" != 200 ]; then
+          warn "Passwort für $user nicht gesetzt (HTTP $code)"
+          failed=$((failed + 1))
+          continue
         fi
         ;;
       404)
@@ -369,26 +285,28 @@ if [ "$DRY_RUN" -eq 0 ]; then
             login_type:"password", user_status:"active",
             roles:["member"], organization_ids:[$org]}')
         code=$(api POST /api/v2/users "$payload")
-        if [ "$code" = "201" ] || [ "$code" = "200" ]; then
-          printf '%s\t%s\t%s\n' "$user" "$email" "$pw" >> "$ROWS_OK"
-          created=$((created + 1))
-        else
+        if [ "$code" != 201 ] && [ "$code" != 200 ]; then
           warn "Konto $user nicht angelegt (HTTP $code)"
           failed=$((failed + 1))
+          continue
         fi
         ;;
       000)
         warn "Coder-Server für $user nicht erreichbar"
         failed=$((failed + 1))
+        continue
         ;;
       *)
         warn "Abfrage für $user fehlgeschlagen (HTTP $code)"
         failed=$((failed + 1))
+        continue
         ;;
     esac
+    printf '%s\t%s\t%s\n' "$user" "$email" "$pw" >> "$ROWS_OK"
+    created=$((created + 1))
   done < "$ROWS_ALL"
 else
-  cp "$ROWS_ALL" "$ROWS_OK"
+  ROWS_OK=$ROWS_ALL
   created=$COUNT
 fi
 
@@ -403,13 +321,12 @@ if [ ! -s "$ROWS_OK" ]; then
   exit 1
 fi
 
-banner=0
-[ "$DRY_RUN" -eq 1 ] && banner=1
-write_typst "$ROWS_OK" "$TYP" "$banner"
+# Nur bei übersprungenen Konten, Fehlern oder abweichender E-Mail neu setzen.
+if ! cmp -s "$ROWS_ALL" "$ROWS_OK"; then
+  compile_pdf "$ROWS_OK" || die "PDF konnte nicht erzeugt werden (typst)"
+fi
 PDF=$(mktemp --suffix=.pdf "$OUT_DIR/coder-zugaenge-${CLASS}-$(date '+%Y-%m-%d_%H%M%S')-XXXXXX")
-typst compile "$TYP" "$PDF" > /dev/null \
-  || { rm -f -- "$PDF"; die "PDF konnte nicht erzeugt werden (typst)"; }
-chmod 600 "$PDF"
+cat "$CHECK_PDF" > "$PDF" || { rm -f -- "$PDF"; die "PDF konnte nicht gespeichert werden"; }
 
 if [ "$DRY_RUN" -eq 1 ]; then
   printf 'Vorschau: %d Konten geplant, keine angelegt.\n' "$created"

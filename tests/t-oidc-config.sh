@@ -169,6 +169,15 @@ write_config "$CONFIG" auto "test-client" "$SECRET"
 printf 'CODER_OIDC_CLIENT_ID=doppelt\n' >> "$CONFIG"
 if oidc_load_config "$CONFIG"; then fail "doppelte Option wurde akzeptiert"; else pass "doppelte Option wird abgelehnt"; fi
 
+printf '  # Kommentar\r\n OIDC_ENABLED = TRUE \r\nCODER_OIDC_ISSUER_URL = "https://example.test"\r\nCODER_OIDC_CLIENT_ID = x\r\nCODER_OIDC_CLIENT_SECRET = '\''x=$test # y'\''  ' > "$CONFIG"
+if oidc_load_config "$CONFIG" && [ "$OIDC_ACTIVE" = 1 ] && [ "$OIDC_CLIENT_SECRET" = 'x=$test # y' ]; then
+  pass "CRLF, Leerraum, letzte Zeile ohne LF und literale Sonderzeichen"
+else
+  fail "Wert beim Lesen verändert"
+fi
+printf '\nCODER_OIDC_NAME_FIELD=bad claim\n' >> "$CONFIG"
+if oidc_load_config "$CONFIG"; then fail "ungültiger Claim wurde akzeptiert"; else pass "ungültiger Claim abgelehnt"; fi
+
 write_config "$CONFIG" auto "test-client" "secret'quote"
 OUT=$(oidc_load_config "$CONFIG" 2>&1 || true)
 case "$OUT" in
@@ -222,12 +231,7 @@ render_compose() {
 #!/usr/bin/env bash
 set -euo pipefail
 . "${LIB}"
-CODER_VERSION=v2.38.11
-CADDY_VERSION=2.11
-PROMETHEUS_VERSION=v3.16.0
-GRAFANA_VERSION=13.3.2
-NODE_EXPORTER_VERSION=v1.13.1
-CADVISOR_VERSION=v0.61.1
+$(grep -E '^: "\$\{[A-Z_]+_VERSION:=' "$SETUP")
 DOMAIN_CODER=coder.example.test
 DOCKER_GID=999
 COMPOSE_SUBNET=198.18.5.0/24

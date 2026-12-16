@@ -2,7 +2,7 @@
 
 | Ziel | Zugang | Verwendung |
 |---|---|---|
-| Schulserver | `https://coder.ghse-unterricht.de`, Coder-CLI mit berechtigter Anmeldung | Schulbetrieb. Agenten verwenden die CLI für den konkreten Auftrag des Betreibers. |
+| Schulserver | [Wartungszugang](OPERATIONS.md#wartungszugang-ohne-schülernamen) über `tools/maintenance.sh` | Pseudonymisierte Abfragen. Änderungen nur auf konkreten Auftrag des Betreibers. |
 | Hetzner `2.29.11.30` | Root-SSH, Coder über einen SSH-Tunnel | Setup-, Workspace- und Restore-Tests mit synthetischen Daten. |
 | GitHub | Repo und Actions | Der Betreiber committet und pusht. Das Deploy-Secret liegt in GitHub; der Agent braucht weder Git-Push- noch Repo-Admin-Rechte. |
 
@@ -89,8 +89,8 @@ Der reguläre Release läuft nach geprüftem Push auf `main` über die
 Der Job verwendet das GitHub-Environment `production`. Dessen Regeln
 gelten; `Required reviewers` ist optional.
 
-Auf konkreten Auftrag kann der Agent die vorhandene Coder-CLI auch am
-Schulserver nutzen, etwa für einen gezielten Template-Push. Den Eingriff
+Für einen gezielten Template-Push verwendet der Betreiber seine Coder-CLI.
+Den Eingriff
 mit der CI abstimmen und aus dem Template-Repo ausführen. Für
 vorinstallierte Images muss der Versions-Tag bereits abrufbar sein.
 Beispiel für ein **bestehendes** Template (`TEMPLATE` und `VERSION_NAME`
@@ -112,7 +112,7 @@ erfassten Quellen aus dem Arbeitsverzeichnis. Ein rekursives `rsync tools`
 würde auch ignorierte Klassen-PDFs mit Passwörtern kopieren.
 
 ```bash
-git ls-files -z -- setup-coder.sh setup.conf.example 'scripts/*.sh' 'tests/*.sh' 'tools/*.sh' RESTORE.md |
+git ls-files -z -- setup-coder.sh setup.conf.example 'scripts/*.sh' 'scripts/lib/*.py' 'tests/*.sh' 'tools/*.sh' RESTORE.md |
   rsync -a --from0 --files-from=- . root@2.29.11.30:/root/coder-server-setup/
 ```
 

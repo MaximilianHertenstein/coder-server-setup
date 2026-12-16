@@ -168,7 +168,7 @@ grep -F -q -- "${GFHEX}" "${WORK}/firstuser.stdin" && pass "Erstkonto-Passwort g
 # setup.conf-Fixtures ausgefuehrt: CRLF + umschliessende Quotes muessen
 # weg, eine ungueltige Domain muss hart abbrechen, Env gewinnt vor conf.
 P_START='if [ -f "${SETUP_DIR}/setup.conf" ]; then'
-P_END='# Pin-Regeln: CODER/PROMETHEUS/GRAFANA/NODE_EXPORTER exakt'
+P_END=': "${CODER_VERSION:='
 P_S="$(grep -nF "${P_START}" "${SETUP}" | cut -d: -f1 || true)"
 P_E="$(grep -nF "${P_END}" "${SETUP}" | cut -d: -f1 || true)"
 if [ -n "${P_S}" ] && [ -n "${P_E}" ] && [ "${P_S}" -lt "${P_E}" ]; then

@@ -63,7 +63,7 @@ else
 fi
 
 # --- Docker-Adresspool -----------------------------------------------------
-# Jeder laufende v3-Workspace bekommt ein eigenes /24. Ohne einen großen
+# Jeder laufende Unterrichts-Workspace bekommt ein eigenes /24. Ohne einen großen
 # default-address-pools-Pool scheitert der Start nach wenigen Workspaces.
 pool_base="" pool_size=""
 if ! command -v jq > /dev/null 2>&1; then

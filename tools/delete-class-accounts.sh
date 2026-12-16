@@ -13,22 +13,11 @@ umask 077
 # shellcheck source=tools/class-accounts.inc.sh
 . "$(dirname "${BASH_SOURCE[0]}")/class-accounts.inc.sh"
 
-DEFAULT_CODER_URL="https://coder.ghse-unterricht.de"
-
 CLASS=""
 DRY_RUN=0
 ASSUME_YES=0
 CONFIRM_CLASS=""
 TIMEOUT=600
-
-die() {
-  printf 'Fehler: %s\n' "$*" >&2
-  exit 1
-}
-
-warn() {
-  printf 'Warnung: %s\n' "$*" >&2
-}
 
 usage() {
   cat <<'EOF'
@@ -63,10 +52,6 @@ Ablauf:
 Diese Operation ist nicht umkehrbar. Ein Abbruch nach Schritt 3 lässt die
 Konten gesperrt zurück; ein erneuter Lauf setzt die Löschung fort.
 EOF
-}
-
-need_arg() {
-  [ "$#" -ge 2 ] || die "Option $1 braucht einen Wert"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -116,9 +101,6 @@ done
 command -v curl > /dev/null 2>&1 || die "curl fehlt"
 command -v jq > /dev/null 2>&1 || die "jq fehlt"
 
-: "${CODER_URL:=$DEFAULT_CODER_URL}"
-CODER_URL=${CODER_URL%/}
-
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || die "Zeitlimit '$TIMEOUT' ist keine Zahl"
 [ "$TIMEOUT" -ge 30 ] && [ "$TIMEOUT" -le 3600 ] \
   || die "Zeitlimit muss zwischen 30 und 3600 Sekunden liegen"
@@ -133,30 +115,13 @@ if [ "${ASSUME_YES}" -eq 1 ] && [ "${DRY_RUN}" -eq 0 ] \
   die "--yes braucht --confirm-class '${CLASS}' (Schutz vor einem falschen Klassennamen)."
 fi
 
-TMPDIR=$(mktemp -d)
-chmod 700 "$TMPDIR"
-CFG="$TMPDIR/curl.cfg"
-BODY="$TMPDIR/body.json"
+class_workdir
 TARGETS="$TMPDIR/targets.tsv"
 WS="$TMPDIR/workspaces.tsv"
 PENDING="$TMPDIR/pending.tsv"
 NEXT="$TMPDIR/next.tsv"
 FAILED="$TMPDIR/failed.tsv"
 REMAIN="$TMPDIR/remain.tsv"
-
-cleanup() {
-  local f
-  for f in "$CFG" "$BODY" "$TARGETS" "$WS" "$PENDING" "$NEXT" "$FAILED" "$REMAIN"; do
-    [ -e "$f" ] || continue
-    if command -v shred > /dev/null 2>&1; then
-      shred -u "$f" 2> /dev/null || rm -f "$f"
-    else
-      rm -f "$f"
-    fi
-  done
-  rm -rf "$TMPDIR"
-}
-trap cleanup EXIT
 
 : > "$PENDING"
 : > "$FAILED"

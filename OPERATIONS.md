@@ -31,6 +31,7 @@ sudo env DOMAIN_CODER=coder.beispiel.de ACME_EMAIL=admin@beispiel.de ./setup-cod
 | `/opt/coder/versions.env`, `/opt/coder/.maintenance.lock` | Downgrade-Schutz und Wartungs-Lock |
 | `/opt/coder/backup.sh`, `reset-coder.sh`, `workspace-egress.sh`, `pull-workspace-images.sh` | Vom Setup installierte Skripte |
 | `/opt/coder/lib/` | Gemeinsame Prüfungen für `.env`, Compose-Volumes und OIDC |
+| `/etc/coder-maintenance/config.token` | Coder-Token und Prüfsummen der Wartungsschlüssel (`root:root`, `600`). Separat vom Datenbank-Backup. |
 | `/etc/ssh/sshd_config.d/01-coder.conf`, `/etc/fail2ban/jail.d/10-coder-sshd.local`, `/etc/docker/daemon.json` | [Host-Härtung](SECURITY.md); fremde `daemon.json` bleibt erhalten. |
 | Cron, systemd und Logrotate | [Automatische Aufgaben](#9-automatische-aufgaben) |
 
@@ -198,6 +199,88 @@ sudo apt-get update
 sudo apt-get install --only-upgrade docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 ```
 
+### Wartungszugang ohne Schülernamen
+
+Das Setup installiert den Dienst. Bis zur Freigabe antwortet er mit
+HTTP 404. Verwende für die Wartung ein separates Betriebssystemkonto
+ohne Zugriff auf deine Coder-Sitzung, SSH-Schlüssel, Klassenlisten,
+Backups oder GitHub-Zugangsdaten. Siehe [Zugriffsgrenzen](SECURITY.md#wartungszugang).
+
+**1. Im Wartungskonto** im Repo ausführen:
+
+```bash
+./tools/maintenance.sh keygen read
+```
+
+Das Skript zeigt nur die SHA-256-Prüfsumme. Der zufällige Schlüssel bleibt
+unter `~/.config/coder-maintenance/` (bzw. `$XDG_CONFIG_HOME/coder-maintenance/`).
+Ein erneuter Aufruf zeigt dieselbe Prüfsumme. Für einen Testserver vor
+allen Aufrufen `MAINTENANCE_URL` auf dessen HTTPS-Ursprung setzen.
+
+**2. Als Betreiber** in deiner eigenen, privaten Sitzung am Schulserver
+anmelden. Erzeuge als Coder-Owner einen Token mit genau diesem Scope:
+
+```bash
+coder login https://coder.ghse-unterricht.de
+coder tokens create --name wartung-$(date +%Y%m%d-%H%M%S) \
+  --lifetime 90d --scope coder:workspaces.operate
+```
+
+**3. Auf der Schul-VM** per SSH die Prüfsumme aus Schritt 1 einsetzen.
+Den Coder-Token aus Schritt 2 nur an der verdeckten Eingabe einfügen.
+Er gehört weder in den Chat noch ins Wartungskonto.
+
+```bash
+sudo /opt/coder/maintenance-access.sh configure LESEHASH
+```
+
+**4. Im Wartungskonto** prüfen:
+
+```bash
+./tools/maintenance.sh health
+./tools/maintenance.sh templates
+./tools/maintenance.sh workspaces
+```
+
+`health` zeigt Coder-Version, CPU, RAM, Backup-Alter und Provisioner.
+Fehlende Messwerte erscheinen als `null`. Prüfe auch `workspaces`:
+Erst diese Abfrage testet den Coder-Token. HTTP 401 bedeutet ungültiger
+Wartungsschlüssel, 502 kann auf einen abgelaufenen Coder-Token hinweisen.
+
+**Änderungen für eine Stunde freigeben:** Im Wartungskonto mit
+`./tools/maintenance.sh keygen write` eine zweite Prüfsumme erzeugen.
+Auf der Schul-VM `sudo /opt/coder/maintenance-access.sh grant SCHREIBHASH`
+ausführen. Das erlaubt Änderungen an allen sechs Unterrichts-Templates
+auf Workspace-Ebene. Nur den beauftragten Workspace bearbeiten:
+
+```bash
+./tools/maintenance.sh workspaces
+./tools/maintenance.sh update WS-ID REVISION
+./tools/maintenance.sh workspaces
+```
+
+`WS-ID` und `REVISION` durch `id` und `revision` der aktuellen Zeile ersetzen.
+`update` übernimmt die aktive Version bei einem gestoppten Workspace.
+`start` verlangt einen aktuellen, gestoppten Workspace, `stop` einen
+laufenden. `requested` bestätigt nur den Auftrag. Vor jeder weiteren
+Aktion den Status erneut prüfen, auch bei HTTP 409 oder Verbindungsabbruch.
+
+**Auf der Schul-VM widerrufen und nachsehen:**
+
+```bash
+sudo /opt/coder/maintenance-access.sh revoke  # nur Schreibzugriff entziehen
+sudo journalctl -u coder-maintenance.service   # Auftrag und Annahme durch Coder
+sudo journalctl -t coder-maintenance           # Freigaben und Widerrufe
+sudo /opt/coder/maintenance-access.sh disable # gesamten Wartungszugang sperren
+```
+
+Bereits angenommene Builds laufen weiter. Bei Stilllegung den Coder-Token
+zusätzlich als Betreiber mit `coder tokens rm <id>` widerrufen. Zum Erneuern
+Schritte 2 bis 4 wiederholen und den alten Token widerrufen. `configure`
+entzieht die Schreibfreigabe. Ein neuer Coder-Token ändert die Pseudonyme.
+Bei Verlust eines Wartungsschlüssels den Zugang sperren und vor `keygen`
+die betroffene Schlüsseldatei aus dem Wartungskonto entfernen.
+
 ### Grafana-Passwort rotieren
 
 1. `sudo /opt/coder/backup.sh` ausführen.
@@ -262,7 +345,7 @@ Zeiten in `Europe/Berlin`.
 | 01:00 | `/etc/cron.d/coder-backup` |
 | 02:00 | geplantes Proxmox-Backup (vzdump/PBS); für den Gast-Agenten braucht die VM den virtio-Serial-Channel |
 | 03:00 | automatischer Reboot, wenn Debian-Sicherheitsupdates ihn erfordern (`52-coder-reboot`); Prüfungsphasen vorher abstimmen |
-| 04:30 | `coder-image-pull.timer` lädt `latest`-Layer der vorinstallierten Unterrichtsimages vor |
+| 04:30 | `coder-image-pull.timer` lädt die `latest`-Layer für SQL, Python, Pandoc/Typst, HTML/CSS, Java und C++ vor |
 | Bei Boot und Setup | `coder-egress-firewall.service` setzt die Egress-Regeln nach Docker |
 
 Prüfen mit `systemctl is-active cron`, `systemctl status
@@ -361,20 +444,18 @@ gesperrten Zugänge jeweils tatsächlich aufrufen und Ablehnung prüfen.
 
 ## 13. Unterrichts-Workspaces ohne Internetzugang
 
-Für die vorbereiteten Templates zuerst das Server-Setup ausrollen.
-Vor der Template-Aktivierung müssen Caddy per HTTPS,
-`coder-workspace-relay.socket` und `coder-package-relay.socket` bereit
-sein. Die Templates brauchen ihre unveränderlichen `v3`-Images.
+Ab `v3` brauchen die Unterrichts-Templates Caddy per HTTPS und
+`coder-workspace-relay.socket` zum Start. `coder-package-relay.socket`
+ermöglicht Paketinstallationen. Vor dem ersten Rollout das Server-Setup
+ausführen. Ein neuer Image-Tag allein erfordert keinen neuen Setup-Lauf.
 
-**Reihenfolge ist zwingend:** Die CI promotet jedes geänderte Template
-sofort zur aktiven Version. Ein Workspace ohne Coder-Relay-Socket
-startet nicht. Also erst Setup auf dem Schulserver, dann
-`tools/check-workspace-connectivity.sh` (beide Sockets, aktiver
-Docker-Adresspool, UFW-SSH-Sperre für den Workspace-Pool, DOCKER-USER,
-PyPI/Maven, Ablehnung von KI-Diensten), dann Repo pushen.
-Die bisherigen Template-Versionen bleiben bis dahin aktiv.
+Vor dem Push des Template-Repos die [Vorabprüfung](tools/README.md#rollout-vorabprüfung)
+auf dem Schulserver ausführen. Die CI aktiviert geänderte Templates direkt.
+Jedes Template verwendet den festen Image-Tag aus seiner `VERSION`-Datei.
+Die Tags dürfen sich je nach Template unterscheiden. Der [nächtliche
+Download](#9-automatische-aufgaben) von `latest` lädt nur die Layer vor.
 
-Jeder laufende v3-Workspace bekommt ein eigenes internes Docker-Netz.
+Jeder laufende Unterrichts-Workspace bekommt ein eigenes internes Docker-Netz.
 [Dockers Standardpools](https://docs.docker.com/engine/network/#subnet-allocation)
 vergeben große Subnetze. Sind alle verfügbaren Netze belegt, bricht der
 Workspace-Start mit „all predefined address pools have been fully

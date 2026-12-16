@@ -37,12 +37,13 @@ set -euo pipefail
 # vollständig auf dem Server (git clone, siehe README).
 SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# IServ-OIDC: Parser/Prüfung liegen in einer eigenen, testbaren Datei.
-# Fehlt sie, ist das Repo unvollständig – Abbruch vor jeder Serveränderung.
-if [ ! -r "${SETUP_DIR}/scripts/lib/oidc-config.sh" ]; then
-  echo "Fehler: ${SETUP_DIR}/scripts/lib/oidc-config.sh fehlt (Repo unvollständig)." >&2
-  exit 1
-fi
+# Bei einem unvollständigen Transfer vor der ersten Änderung abbrechen.
+for _required in lib/oidc-config.sh lib/maintenance.py maintenance-access.sh; do
+  if [ ! -s "${SETUP_DIR}/scripts/${_required}" ]; then
+    echo "Fehler: ${SETUP_DIR}/scripts/${_required} fehlt (Repo unvollständig)." >&2
+    exit 1
+  fi
+done
 # shellcheck source=scripts/lib/oidc-config.sh
 . "${SETUP_DIR}/scripts/lib/oidc-config.sh"
 # shellcheck source=scripts/lib/compose-volumes.sh
@@ -159,29 +160,14 @@ if ! [[ "${ACME_EMAIL}" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; t
   echo "In setup.conf oder als Umgebungsvariable korrigieren, dann Setup erneut." >&2
   exit 1
 fi
-# Pin-Regeln: CODER/PROMETHEUS/GRAFANA/NODE_EXPORTER exakt, CADDY bewusst nur
-# minor-gepinnt (z. B. "2.11") – TLS-taugliche Patch-Updates sollen über
-# "docker compose pull" ankommen; postgres:18-alpine analog (Major-Tag).
-# WICHTIG: Das ghcr.io-Tag TRÄGT das "v"-Präfix (v2.38.11). Am 2026-09-28 und
-# erneut am 2026-10-03 gegen die Registry geprüft: ghcr.io/coder/coder:2.36.6
-# und :2.37.3 -> HTTP 404, mit "v" (v2.36.6/v2.37.3) -> 200; die Release-
-# Notes nennen das Tag teils ohne "v" (falsch, das bricht Schritt 3 ab).
-# Vor jeder Versionserhöhung IMMER per "docker pull"
-# gegen die Registry belegen, nicht nach dem Wortlaut der Notes. Für einen
-# bit-genauen, reproduzierbaren Pin bräuchte man ein Image-Digest (sha256:...).
-# Stand 2026-11-28 (Upstream-Stable geprüft: releases/latest bzw.
-# prerelease-Flags; alle Tags gegen die Registry bestätigt, HTTP 200):
-# Coder v2.38.11, Caddy 2.11 (Patch 2.11.9, Minor-Pin bleibt), Prometheus
-# v3.16.0, Grafana 13.3.2 (Major 13 am 2026-11-20 bewusst freigegeben;
-# Downgrade wäre Manuellearbeit - siehe Abschnitt "Downgrade-Schutz"),
-# node-exporter v1.13.1, cadvisor v0.61.1 (2026-11-30 aufgenommen, damit
-# CPU-Drosselung und Speicher je Workspace in Grafana landen). Postgres 19
-# ist inzwischen stabil, bleibt aber bewusst 18-alpine: ein Major-Wechsel ist
-# Dump/Restore im Wartungsfenster (RESTORE.md), kein Pin-Tausch.
-: "${CODER_VERSION:=v2.38.11}"             # https://github.com/coder/coder/releases prüfen
+# Upstream-Stable und Image-Tags per Pull geprüft (2026-12-16).
+# Bei Coder den Stable-Kanal wählen, nicht die höchste Versionsnummer.
+# Caddy zieht Patch-Updates der 2.11-Reihe (aktuell 2.11.9). PostgreSQL
+# bleibt bei 18-alpine; ein Major-Wechsel braucht Dump/Restore.
+: "${CODER_VERSION:=v2.39.7}"              # https://github.com/coder/coder/releases
 : "${CADDY_VERSION:=2.11}"                # https://hub.docker.com/_/caddy/tags
-: "${PROMETHEUS_VERSION:=v3.16.0}"        # https://github.com/prometheus/prometheus/releases
-: "${GRAFANA_VERSION:=13.3.2}"            # https://github.com/grafana/grafana/releases
+: "${PROMETHEUS_VERSION:=v3.17.0}"        # https://github.com/prometheus/prometheus/releases
+: "${GRAFANA_VERSION:=13.4.0}"            # https://github.com/grafana/grafana/releases
 : "${NODE_EXPORTER_VERSION:=v1.13.1}"     # https://github.com/prometheus/node_exporter/releases
 : "${CADVISOR_VERSION:=v0.61.1}"          # https://github.com/google/cadvisor/releases (Image: ghcr.io/google/cadvisor)
 # Admin-Adressen, die fail2ban nie sperren darf – NUR echte Admin-Plätze hier
@@ -340,6 +326,9 @@ retry3() {
 validate_compose() {
   docker compose -f "$1" config --quiet
 }
+validate_python() {
+  python3 -I -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$1"
+}
 validate_caddyfile() {
   docker run --rm --entrypoint caddy -v /opt/coder/caddy:/etc/caddy:ro "caddy:${CADDY_VERSION}" \
     validate --config "/etc/caddy/$(basename "$1")" --adapter caddyfile
@@ -420,7 +409,7 @@ apt_install() {
     -o Dpkg::Options::=--force-confold "$@"
 }
 retry3 apt-get update
-apt_install ca-certificates curl gnupg openssl cron logrotate socat jq python3
+apt_install ca-certificates curl gnupg openssl cron logrotate socat jq python3 gunicorn
 # C/QEMU: Proxmox-vzdump/PBS braucht den Qemu-Gastagenten für Freeze/
 # Quiesce beim VM-Backup. Nur installieren, wenn die VM den virtio-Serial-
 # Channel wirklich hat – ohne Kanal startet qemu-ga fehl und hinterlässt
@@ -696,18 +685,13 @@ oidc_load_config "$OIDC_ENV_FILE" || {
   exit 1
 }
 
-OIDC_COMPOSE_BLOCK=""
+OIDC_COMPOSE_BLOCK=$(oidc_compose_block "$OIDC_ENV_FILE")
 if [ "$OIDC_ACTIVE" -eq 1 ]; then
-  # Compose bindet die geschützte Quelldatei direkt als env_file ein; es
-  # entsteht keine zweite Secret-Datei und die Quelle wird nie umgeschrieben.
-  OIDC_COMPOSE_BLOCK=$(oidc_compose_block "$OIDC_ENV_FILE")
   echo "IServ-OIDC aktiviert (Issuer: ${OIDC_ISSUER_URL}); die lokale Anmeldung bleibt erhalten."
+elif [ "$OIDC_MODE" = "false" ]; then
+  echo "IServ-OIDC deaktiviert (OIDC_ENABLED=false); die lokale Anmeldung bleibt erhalten."
 else
-  if [ "$OIDC_MODE" = "false" ]; then
-    echo "IServ-OIDC deaktiviert (OIDC_ENABLED=false); die lokale Anmeldung bleibt erhalten."
-  else
-    echo "IServ-OIDC deaktiviert (keine vollständigen Zugangsdaten); die lokale Anmeldung bleibt erhalten."
-  fi
+  echo "IServ-OIDC deaktiviert (keine vollständigen Zugangsdaten); die lokale Anmeldung bleibt erhalten."
 fi
 
 compose_subnet() {
@@ -1058,7 +1042,16 @@ ${CADDY_ACME_LINE}
 }
 
 ${DOMAIN_CODER} {
-	reverse_proxy coder:3000
+	handle /maintenance/v1/* {
+		header Cache-Control "no-store"
+		reverse_proxy unix//etc/caddy/maintenance.sock {
+			header_up -Cookie
+			header_up -Coder-Session-Token
+		}
+	}
+	handle {
+		reverse_proxy coder:3000
+	}
 }
 
 *.${DOMAIN_CODER} {
@@ -1511,6 +1504,50 @@ for _src in "${SETUP_DIR}"/scripts/*.sh; do
   _src_base="$(basename "${_src}")"
   write_managed "/opt/coder/${_src_base}" 755 < "${_src}"
 done
+
+# Nur Caddy (root im Container) erreicht diesen Socket über sein bestehendes
+# read-only Verzeichnis. Die Zugangsdaten liegen außerhalb aller Caddy-Mounts.
+install -d -o root -g root -m 0700 /etc/coder-maintenance
+write_managed "/opt/coder/lib/maintenance.py" 644 validate_python < "${SETUP_DIR}/scripts/lib/maintenance.py"
+write_managed "/etc/systemd/system/coder-maintenance.socket" 644 <<'EOF'
+[Unit]
+Description=Coder-Wartung über Caddy
+
+[Socket]
+ListenStream=/opt/coder/caddy/maintenance.sock
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+EOF
+write_managed "/etc/systemd/system/coder-maintenance.service" 644 <<EOF
+[Unit]
+Description=Pseudonymisierte Coder-Wartung
+Requires=coder-maintenance.socket
+After=coder-maintenance.socket
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/coder/lib
+Environment=DOMAIN_CODER=${DOMAIN_CODER}
+LoadCredential=access:/etc/coder-maintenance
+ExecStart=/usr/bin/gunicorn --workers 1 --timeout 45 maintenance:application
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=256M
+EOF
+systemctl daemon-reload
+systemctl enable --now coder-maintenance.socket
+systemctl try-restart coder-maintenance.service
 # Alten TLS-Check-Bestand (check-tls.sh, Cron, Metrik, Log) still entfernen –
 # Caddy betreibt ACME selbst, eine eigene Zählung gibt es nicht (D-TLS);
 # jeweils idempotenter No-Op.
@@ -2309,16 +2346,9 @@ write_managed "/opt/coder/pull-workspace-images.sh" 755 <<'EOF'
 # Zieht die :latest-Tags der vorinstallierten Workspace-Images.
 set -euo pipefail
 
-IMAGES=(
-  ghcr.io/maximilianhertenstein/coder-sql:latest
-  ghcr.io/maximilianhertenstein/coder-python:latest
-  ghcr.io/maximilianhertenstein/coder-pandoc-typst:latest
-  ghcr.io/maximilianhertenstein/coder-html-css:latest
-  ghcr.io/maximilianhertenstein/coder-java:latest
-)
-
 rc=0
-for img in "${IMAGES[@]}"; do
+for template in sql python pandoc-typst html-css java cpp; do
+  img="ghcr.io/maximilianhertenstein/coder-${template}:latest"
   if out="$(docker pull -q "$img" 2>&1)"; then
     printf '%s ok %s %s\n' "$(date -Is)" "$img" "$out"
   else

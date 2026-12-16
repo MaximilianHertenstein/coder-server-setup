@@ -25,16 +25,6 @@ bash -n "${WORK}/pull.sh" 2>/dev/null \
   && pass "Pull-Skript ist syntaktisch gültig" \
   || fail "Pull-Skript hat Syntaxfehler"
 
-for img in coder-sql coder-python coder-pandoc-typst coder-html-css coder-java; do
-  grep -q "ghcr.io/maximilianhertenstein/${img}:latest" "${WORK}/pull.sh" \
-    && pass "Image ${img}:latest steht in der Liste" \
-    || fail "Image ${img}:latest fehlt"
-done
-
-grep -q 'docker pull -q' "${WORK}/pull.sh" \
-  && pass "Pull läuft leise" \
-  || fail "docker pull -q fehlt"
-
 if grep -q 'image prune -a' "${WORK}/pull.sh"; then
   fail "prune -a würde getaggte Images löschen"
 else
@@ -67,10 +57,14 @@ else
   fail "Pull-Lauf endet mit Fehler trotz erreichbarer Images"
 fi
 
-PULLS=$(grep -c '^pull -q ghcr.io' "${WORK}/calls" || true)
-[ "${PULLS}" -eq 5 ] \
-  && pass "alle fünf Images werden gezogen" \
-  || fail "Pull-Aufrufe: ${PULLS} (erwartet 5)"
+templates=(sql python pandoc-typst html-css java cpp)
+for template in "${templates[@]}"; do
+  grep -Fxq "pull -q ghcr.io/maximilianhertenstein/coder-${template}:latest" "${WORK}/calls" \
+    && pass "Pull für ${template}:latest" || fail "Pull für ${template}:latest fehlt"
+done
+PULLS=$(grep -c '^pull ' "${WORK}/calls" || true)
+[ "${PULLS}" -eq "${#templates[@]}" ] \
+  && pass "genau ein Pull je Unterrichtsimage" || fail "Unerwartete Pull-Anzahl: $PULLS"
 
 grep -q '^image prune -f$' "${WORK}/calls" \
   && pass "verwaiste Layer werden aufgeräumt" \
@@ -90,6 +84,8 @@ fi
 grep -q 'FEHLER ghcr.io/maximilianhertenstein/coder-python:latest' "${WORK}/out2" \
   && pass "Fehlschlag wird protokolliert" \
   || fail "Fehlerzeile fehlt"
+grep -q 'ok ghcr.io/maximilianhertenstein/coder-cpp:latest' "${WORK}/out2" \
+  && pass "nach fehlgeschlagenem Pull folgen die weiteren Images" || fail "Pull-Lauf bricht vorzeitig ab"
 
 # --- Units und Einbindung im Setup ----------------------------------------
 grep -q '^TimeoutStartSec=3600$' "${SETUP}" \

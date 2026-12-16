@@ -3,6 +3,9 @@
 Die Skripte laufen bis auf die Rollout-Vorabprüfung auf dem Betreiber-Rechner.
 Lass die `*.inc.sh`-Dateien im selben Verzeichnis wie die Skripte.
 
+Für die [Wartung ohne Schülernamen](../OPERATIONS.md#wartungszugang-ohne-schülernamen)
+verwendet `maintenance.sh` eigene Schlüssel. Das Skript braucht keinen Coder-Login.
+
 Für Diagnose, Workspace-Updates und Klausurüberwachung gilt der gespeicherte
 CLI-Login. Nutze für den Testserver ein eigenes `CODER_CONFIG_DIR`.
 Weicht `CODER_URL` vom Login ab, bricht das Skript vor der ersten Anfrage
@@ -173,7 +176,7 @@ die Pool-Prüfung nur ein temporäres Docker-Netz an und entfernt es
 wieder; sonst verändert es nichts. Es beendet sich mit Exit 1, solange
 ein Punkt fehlt. Erst danach Templates pushen.
 
-Der Adresspool ist Pflicht: Jeder laufende v3-Workspace bekommt ein
+Der Adresspool ist Pflicht: Jeder laufende Unterrichts-Workspace bekommt ein
 eigenes internes Docker-Netz. Der Docker-Standardpool reicht nur für
 etwa 15 Netze; danach scheitert der Start mit „all predefined address
 pools have been fully subnetted“. Das Setup legt deshalb

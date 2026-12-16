@@ -13,7 +13,6 @@ DELETE="${REPO_ROOT}/tools/delete-class-accounts.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 OUT="$WORK/out"
-PW_BLOCK="$WORK/password.sh"
 export CODER_URL=https://example.invalid CODER_SESSION_TOKEN=synthetic-token
 export CALLS="$WORK/calls" ACCOUNT="$WORK/account"
 export PATH="$WORK:$PATH"
@@ -33,6 +32,7 @@ case "$1" in
   */users/me) echo '{"id":"me","organization_ids":["org"],"roles":[{"name":"owner"}]}' > "$out" ;;
   */users/10a-01)
     if [ "${NEW:-}" = yes ]; then code=404; else cat "$ACCOUNT" > "$out"; fi ;;
+  */users/10a-02) code=503 ;;
   */users)
     if [ "$method" = POST ]; then
       jq -e '.username=="10a-01" and .login_type=="password" and .roles==["member"]
@@ -56,7 +56,16 @@ esac
 printf '%s' "$code"
 if [ "${BROKEN:-}" = yes ]; then exit 18; fi
 FAKE
-printf '#!/bin/bash\nexit 0\n' > "$WORK/typst"
+# Test-Dokument enthält die an Typst übergebenen Zeilen statt eines PDFs.
+cat > "$WORK/typst" <<'FAKE'
+#!/bin/bash
+set -eu
+for arg in "$@"; do
+  case "$arg" in rows=*) rows=${arg#rows=} ;; esac
+done
+source_file=${@: -2:1}
+cat "${source_file%/*}/$rows" > "${!#}"
+FAKE
 chmod +x "$WORK/curl" "$WORK/typst"
 
 RC=0
@@ -77,22 +86,14 @@ RC=0
   && pass "delete --help nennt --confirm-class" \
   || fail "delete --help unvollständig (rc=${RC})"
 
-awk '/^gen_password\(\)/{f=1} f{print} f && /^}$/{exit}' "${CREATE}" > "${PW_BLOCK}"
-[ -s "${PW_BLOCK}" ] && pass "gen_password extrahiert" || fail "gen_password fehlt"
-bash -n "${PW_BLOCK}" && pass "gen_password syntaktisch gültig" || fail "gen_password-Syntax"
-
-# shellcheck source=/dev/null
-. "${PW_BLOCK}"
-export PASSWORD_LENGTH=14
-export PASSWORD_CHARSET="A-HJ-NP-Za-km-z2-9"
-PW_OK=1
-for _ in $(seq 1 20); do
-  pw="$(gen_password)"
-  [ "${#pw}" -eq 14 ] || PW_OK=0
-  [[ "${pw}" =~ ^[A-HJ-NP-Za-km-z2-9]{14}$ ]] || PW_OK=0
-done
-[ "${PW_OK}" -eq 1 ] && pass "20 Passwörter: 14 Zeichen, erlaubter Zeichensatz" \
-  || fail "Passwortformat weicht ab"
+"$CREATE" --class 10a --count 20 --dry-run --out "$WORK/preview" > "$OUT"
+preview=("$WORK/preview"/*.pdf)
+[ ! -s "$CALLS" ] && pass "Vorschau ohne API-Aufruf" || fail "API-Aufruf bei Vorschau"
+[ "$(stat -c %a "${preview[0]}")" = 600 ] && pass "Dokument mit Modus 600" || fail "Dateirechte falsch"
+awk -F '\t' '$1 != sprintf("10a-%02d", NR) || $2 != $1 "@ghse.de" ||
+  length($3) != 14 || $3 ~ /[^A-HJ-NP-Za-km-z2-9]/ || seen[$3]++ {bad=1}
+  END {exit bad || NR != 20}' "${preview[0]}" \
+  && pass "20 fortlaufende Konten mit eigenen Passwörtern im erwarteten Format" || fail "Zugangsdaten fehlerhaft"
 
 member='{"id":"student","username":"10a-01","login_type":"password","email":"10a-01@example.test","roles":[]}'
 reset_one() { "$CREATE" --class 10a --count 1 --out "$WORK" --reset > "$OUT" 2>&1; }
@@ -129,6 +130,13 @@ if NEW=yes reset_one && grep -qx 'POST users' "$CALLS"; then
   pass "Neues Mitglied erhält ein lokales Passwort per JSON"
 else
   fail "Fehler beim Anlegen eines Mitglieds"
+fi
+RC=0
+"$CREATE" --class 10a --count 2 --reset --out "$WORK/partial" > "$OUT" 2>&1 || RC=$?
+if [ "$RC" = 1 ] && awk -F '\t' 'END {exit NR != 1 || $2 != "10a-01@example.test"}' "$WORK/partial"/*.pdf; then
+  pass "Teilfehler: Dokument enthält nur das erfolgreiche Konto mit seiner tatsächlichen E-Mail"
+else
+  fail "Teilfehler: falscher Status oder falsche Zugangsdaten"
 fi
 : > "$CALLS"
 if delete_one && [ "$(grep -v '^GET ' "$CALLS")" = $'PUT users/student/status/suspend\nDELETE users/student' ]; then

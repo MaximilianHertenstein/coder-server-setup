@@ -12,6 +12,7 @@ auf das Schulnetz beschränkt. Zugang, Netzweg und Abnahme:
 | Wenn du … | Lies … |
 |---|---|
 | den Server prüfen, warten oder IServ einrichten willst | [Betrieb](OPERATIONS.md) |
+| Wartung ohne Schülernamen freigeben willst | [Wartungszugang einrichten](OPERATIONS.md#wartungszugang-ohne-schülernamen) |
 | Daten zurückspielen willst | [Restore](RESTORE.md) |
 | eine Fehlermeldung suchst | [Fehlerbilder](TROUBLESHOOTING.md) |
 | SSH, TLS, Firewall oder Workspace-Isolation änderst | [Sicherheitsregeln inkl. Template-Allowlist](SECURITY.md) |
@@ -58,12 +59,15 @@ Produktionszugriff. Optionale Compose- und Caddy-Prüfungen brauchen
 Docker. Für Änderungen am Setup folgen zwei vollständige Läufe auf dem
 [Testhost](AGENTEN.md#4-setup-und-templates-testen).
 
-Prüfstand 2026-12-16: 19 Testdateien, 623 lokale `PASS`, 0 `FAIL`.
+Prüfstand 2026-12-16: 20 Testdateien, 634 lokale `PASS`, 0 `FAIL`.
 Auf Hetzner liefen zwei Setup-Durchgänge ohne Warnungen oder Fehler.
 Alle 16 Vorabprüfungen waren erfolgreich. Beim [Restore](RESTORE.md#versionen-und-wiederholung)
 stimmten die Testmarke und die Anzahl der Konten und Workspaces.
+Über den Wartungszugang ließ sich ein synthetischer Workspace stoppen,
+im gestoppten Zustand aktualisieren und wieder starten. Nach dem Widerruf
+lehnte der Dienst weitere Änderungen ab.
 
-Squid akzeptierte die Konfiguration. Über den Proxy ließen sich ein
+Auf Hetzner akzeptierte Squid die Konfiguration. Über den Proxy ließen sich ein
 Python-Wheel und eine Maven-POM abrufen. HTTP, Port 8443 und eine
 nicht freigegebene Subdomain erhielten 403.
 

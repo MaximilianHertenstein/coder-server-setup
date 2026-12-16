@@ -1,6 +1,27 @@
 #!/usr/bin/env bash
 # Gemeinsame Auswahl und Coder-API für die Klassenwerkzeuge.
 
+die() { printf 'Fehler: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'Warnung: %s\n' "$*" >&2; }
+need_arg() { [ "$#" -ge 2 ] || die "Option $1 braucht einen Wert"; }
+
+: "${CODER_URL:=https://coder.ghse-unterricht.de}"
+CODER_URL=${CODER_URL%/}
+
+class_cleanup() {
+  if command -v shred > /dev/null; then
+    shred -u -- "$TMPDIR"/* 2>/dev/null || true
+  fi
+  rm -rf -- "$TMPDIR"
+}
+
+class_workdir() {
+  TMPDIR=$(mktemp -d)
+  trap class_cleanup EXIT
+  CFG="$TMPDIR/curl.cfg"
+  BODY="$TMPDIR/body.json"
+}
+
 read_class() {
   local input=$CLASS normalized
   while :; do

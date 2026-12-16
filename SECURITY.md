@@ -10,7 +10,7 @@ setzt `PasswordAuthentication yes`, `KbdInteractiveAuthentication yes`
 und `PermitRootLogin prohibit-password`. Das Setup prüft mit `sshd -T`.
 Die SSH-Ports kommen aus der wirksamen Konfiguration. UFW verwendet
 `allow`, damit `limit` die geteilte Schul-NAT nicht drosselt. Zusätzlich
-sperrt das Setup den Docker-Adresspool der v3-Workspaces (Standard
+sperrt das Setup den Docker-Adresspool der Unterrichts-Workspaces (Standard
 `198.18.0.0/16`) auf allen SSH-Ports; sonst erreicht ein Workspace den
 Host-SSH über sein Bridge-Gateway. SSH-Sperren für frühere Pools bleiben
 beim Poolwechsel bestehen, weil Docker bestehende Netze nicht umnummeriert.
@@ -53,6 +53,30 @@ sudo stat -c '%a %U:%G %n' /opt/coder/.env /opt/coder/oidc.env /opt/coder/backup
 
 Verfahren: [Grafana](OPERATIONS.md#grafana-passwort-rotieren),
 [IServ](OPERATIONS.md#3-iserv-oidc), [Restore](RESTORE.md).
+
+### Wartungszugang
+
+Die [Coder-API](https://github.com/coder/coder/blob/v2.39.7/coderd/workspaces.go)
+liefert mit einem Workspace auch `owner_name`. Deshalb bleibt der
+Coder-Token auf dem Host. Caddy leitet `/maintenance/v1/*` am Hauptnamen
+an einen Unix-Socket (`root`, `600`). Der Dienst läuft unter einer eigenen
+systemd-Identität, ohne Docker-Zugriff, mit IP-Zugriff nur auf Loopback.
+Er liest den Token und die Schlüsselprüfsummen über `LoadCredential`.
+
+Der Dienst baut die Antworten aus erlaubten Feldern neu auf. Er gibt
+Template-Versions-IDs aus, ersetzt Workspace-IDs durch HMAC-Pseudonyme
+und zeigt für unbekannte Templates nur `other`. Aus Fehlermeldungen
+übernimmt er ausschließlich feste Kategorien. Die Daten bleiben
+pseudonym: Wer den Unterricht kennt, kann einzelne Workspaces anhand
+von Status, Template und Zeitpunkt eventuell zuordnen.
+
+Der [Coder-Scope](https://github.com/coder/coder/blob/v2.39.7/coderd/rbac/scopes.go)
+`coder:workspaces.operate` erlaubt intern mehr als die drei freigegebenen
+Aktionen. Die zeitliche Schreibgrenze gilt am Wartungsdienst. Wer den
+Coder-Token, eine Admin-Sitzung, SSH-Zugang zum Host oder Zugriff auf die
+Deployment-Pipeline hat, kann diese Grenze umgehen. Das Wartungskonto
+braucht deshalb eine eigene, getrennte Arbeitsumgebung.
+[Einrichtung und Widerruf](OPERATIONS.md#wartungszugang-ohne-schülernamen).
 
 ## 3. TLS und SNI
 

@@ -11,6 +11,7 @@ log.txt
 .env.*
 !.env.example
 *.token
+__pycache__/
 # IServ-OIDC (Server: /opt/coder/oidc.env):
 oidc.env
 # Dateien aus /opt/coder/backups:

@@ -33,6 +33,9 @@ EXPECTED="/opt/coder/docker-compose.yml
 /opt/coder/lib/oidc-config.sh
 /opt/coder/lib/compose-volumes.sh
 /opt/coder/lib/coder-env.sh
+/opt/coder/lib/maintenance.py
+/etc/systemd/system/coder-maintenance.socket
+/etc/systemd/system/coder-maintenance.service
 /opt/coder/caddy/Caddyfile
 /opt/coder/prometheus/rules/coder-alerts.yml
 /opt/coder/prometheus/prometheus.yml
