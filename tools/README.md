@@ -1,9 +1,16 @@
 # Werkzeuge für den Betrieb
 
-Die Skripte laufen auf dem Betreiber-Rechner. Für Klassenkonten:
-`curl`, `jq`, beim Anlegen zusätzlich `typst`, und ein kurzlebiger
-Owner-Token. Ziel ist standardmäßig `https://coder.ghse-unterricht.de`;
-`CODER_URL` setzt ein anderes Ziel.
+Die Skripte laufen bis auf die Rollout-Vorabprüfung auf dem Betreiber-Rechner.
+Lass die `*.inc.sh`-Dateien im selben Verzeichnis wie die Skripte.
+
+Für Diagnose, Workspace-Updates und Klausurüberwachung gilt der gespeicherte
+CLI-Login. Nutze für den Testserver ein eigenes `CODER_CONFIG_DIR`.
+Weicht `CODER_URL` vom Login ab, bricht das Skript vor der ersten Anfrage
+ab. Alternativ `CODER_URL` und `CODER_SESSION_TOKEN` zusammen setzen.
+
+Die Klassenwerkzeuge brauchen `curl`, `jq`, beim Anlegen zusätzlich
+`typst`, und einen kurzlebigen Owner-Token. Ziel ist standardmäßig
+`https://coder.ghse-unterricht.de`; `CODER_URL` setzt ein anderes Ziel.
 
 ```bash
 coder login https://coder.ghse-unterricht.de
@@ -27,8 +34,11 @@ mit lokalen Passwörtern und Adressen wie `10a-01@ghse.de`. Ein
 Postfach ist für die Passwort-Anmeldung nicht nötig.
 
 Vorhandene Konten werden übersprungen. `--reset` setzt neue Passwörter
-und nimmt sie wieder ins PDF auf. `--email-domain` betrifft nur neue
-Konten; im PDF steht die tatsächliche Adresse. Pro Schuljahr einen
+und nimmt sie wieder ins PDF auf. `--reset` und das Löschskript akzeptieren
+nur lokale Passwortkonten ohne zusätzliche Serverrollen. Der Teil vor
+`@` muss dem Benutzernamen entsprechen. Das eigene Konto und Servicekonten
+sind ausgeschlossen. `--email-domain` betrifft nur neue Konten;
+im PDF steht die tatsächliche Adresse. Pro Schuljahr einen
 eindeutigen Klassennamen wählen, z. B. `10a-2026`. Optionen: `--help`.
 
 Das PDF enthält Klartext-Passwörter und hat Modus `600`. Nur lokal
@@ -44,9 +54,9 @@ Ausdrucke vernichten.
 ```
 
 Für den freigegebenen Lauf `--dry-run` weglassen und den Klassennamen
-bestätigen. Der Filter trifft nur `<klasse>-<nummer>`. Owner,
-Service-Accounts und das eigene Konto sind geschützt. Das Skript
-sperrt die Konten, wartet auf alle Workspace-Löschungen und löscht
+bestätigen. Der Filter trifft nur `<klasse>-<nummer>`. Bei einem
+geschützten Treffer bricht der Lauf vor der ersten Sperre ab. Das Skript
+prüft die Besitzer-IDs, sperrt die Konten, wartet auf alle Workspace-Löschungen und löscht
 erst danach die Konten. Nach einem Timeout (Standard 600 s) können
 Konten gesperrt bleiben; ein erneuter Lauf setzt das Aufräumen fort.
 `--yes` überspringt die interaktive Bestätigung nur zusammen mit
@@ -63,7 +73,6 @@ Kontos klären.
 ```
 
 Braucht Coder-CLI mit passenden Leserechten und `jq`.
-`CODER_URL` oder der gespeicherte CLI-Login bestimmt das Ziel.
 Der Bericht zeigt Schema, Host, Port, Workspace-IDs (`ws-<id>`),
 Status, Zeiten und feste Fehlerklassen. Unbekannte Fehler bleiben
 `other`. Namen, freie Fehlertexte und Build-Logs bleiben lokal.
@@ -83,8 +92,10 @@ Diese Rohdateien nicht weitergeben.
 Standard ist der Trockenlauf. `--apply` setzt nur gestoppte Workspaces
 per Stop-Build auf die aktive Version; `coder update` würde sie
 starten. Nutze bei mehrdeutigen Namen die vollständige Workspace-ID.
-Pro Auftrag prüft das Skript Status und Versionen erneut. Ändert sich
-die aktive Version, zuerst einen neuen Trockenlauf machen.
+Pro Auftrag prüft das Skript Status und Versionen erneut. Startet
+jemand einen ausgewählten Workspace, überspringt das Skript ihn.
+Bei `--limit` rückt dafür kein anderer nach. Ändert sich die aktive
+Version, zuerst einen neuen Trockenlauf machen.
 
 Im Wartungsfenster ausführen: Statusprüfung und Auftrag sind nicht
 atomar, ein Nutzerstart kann dazwischenliegen. Bei unbestätigtem
@@ -132,6 +143,8 @@ auf den Prüfungsbeginn setzen.
 `status` zeigt auch `AUTOSTART`-Pläne. Solche Pläne vor der Prüfung
 entfernen, sonst startet ein alter Workspace ohne Schüleraktion. Der
 Watcher meldet den Start trotzdem, aber erst wenn er stattfindet.
+`stop` überspringt Workspaces des eigenen Kontos; `--include-self` stoppt
+sie ebenfalls.
 
 Die Baseline und das Log enthalten Namen und IP-Adressen. Sie sind
 Modus `600` und gehören nicht ins Repository. `watch` ersetzt keine

@@ -58,18 +58,22 @@ Produktionszugriff. Optionale Compose- und Caddy-Prüfungen brauchen
 Docker. Für Änderungen am Setup folgen zwei vollständige Läufe auf dem
 [Testhost](AGENTEN.md#4-setup-und-templates-testen).
 
-Prüfstand 2026-12-06: 19 Testdateien, 591 lokale `PASS`, 0 `FAIL`.
-Auf Hetzner mit nachgestellter `10.0.0.0/8`-Route: Docker-Startfehler
-mit `10.201.0.0/16` reproduziert, Rettungsweg mit den Standardpools
-geprüft, dann auf `198.18.0.0/16` umgestellt. Die alte SSH-Sperre,
-das Compose-Netz und das Datenbank-Volume blieben erhalten. Danach
-zwei Setup-Läufe mit je 82 OK, 0 Warnungen, 0 Fehlern und eine
-Vorabprüfung 16/16. Im HTML/CSS-v3-Workspace mit `198.18`-Netz sind
-Host-SSH, Paket-Proxy, Dateierhalt und ein echter Startalarm geprüft.
-Ein bestehender v3-Test-Workspace wurde nach einem provozierten
-Pool-Fehler erneut gestartet; Volume und Testdatei blieben erhalten.
-Ein Coder-Dump wurde in einen separaten PostgreSQL-Container eingespielt;
-Konten- und Workspace-Anzahlen stimmen überein.
+Prüfstand 2026-12-16: 19 Testdateien, 623 lokale `PASS`, 0 `FAIL`.
+Auf Hetzner liefen zwei Setup-Durchgänge ohne Warnungen oder Fehler.
+Alle 16 Vorabprüfungen waren erfolgreich. Beim [Restore](RESTORE.md#versionen-und-wiederholung)
+stimmten die Testmarke und die Anzahl der Konten und Workspaces.
+
+Squid akzeptierte die Konfiguration. Über den Proxy ließen sich ein
+Python-Wheel und eine Maven-POM abrufen. HTTP, Port 8443 und eine
+nicht freigegebene Subdomain erhielten 403.
+
+Mit nachgestellter `10.0.0.0/8`-Route scheiterte der Docker-Start auf
+Hetzner wie in der Schule am Pool `10.201.0.0/16`. Nach dem Neustart
+mit Standardpools und dem Wechsel auf `198.18.0.0/16` blieben die alte
+SSH-Sperre, das Compose-Netz und das Datenbank-Volume erhalten. Der
+v3-Test-Workspace startete wieder mit seinem Volume und seiner Testdatei.
+Im HTML/CSS-v3-Workspace waren Host-SSH gesperrt, der Paket-Proxy
+erreichbar und der Startalarm sichtbar.
 
 Schulserver 2026-12-06: Pool `198.18.0.0/16` aktiv, Vorabprüfung 16/16,
 SSH und IServ mit Testkonten geprüft, ein zuvor fehlgeschlagener Workspace

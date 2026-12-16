@@ -25,11 +25,14 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
 # --- 1. Struktur: verwaltete Dateien nutzen atomaren Schreibhelfer ----------
-# 22 direkte write_managed-Adressen einschließlich Egress-Dienst,
+# Direkte write_managed-Adressen einschließlich OIDC-Parser, Egress-Dienst,
 # Workspace-Durchgang, Paket-Proxy und Image-Pull-Timer.
 # SSH-Drop-In und versions.env adressieren ueber Variablen und stehen nicht
 # in dieser Liste (unten separat geprueft).
 EXPECTED="/opt/coder/docker-compose.yml
+/opt/coder/lib/oidc-config.sh
+/opt/coder/lib/compose-volumes.sh
+/opt/coder/lib/coder-env.sh
 /opt/coder/caddy/Caddyfile
 /opt/coder/prometheus/rules/coder-alerts.yml
 /opt/coder/prometheus/prometheus.yml
@@ -54,7 +57,8 @@ EXPECTED="/opt/coder/docker-compose.yml
 
 N_MANAGED=$(grep -c '^write_managed "/' "${SETUP}" || true)
 echo "INFO: write_managed=${N_MANAGED}"
-[ "${N_MANAGED}" -eq 22 ] && pass "alle 22 direkt adressierten Dateien nutzen write_managed" || fail "write_managed-Anzahl=${N_MANAGED} (erwartet 22)"
+expected_count=$(wc -l <<< "$EXPECTED")
+[ "${N_MANAGED}" -eq "$expected_count" ] && pass "alle $expected_count direkt adressierten Dateien nutzen write_managed" || fail "write_managed-Anzahl=${N_MANAGED} (erwartet $expected_count)"
 grep -qF 'write_managed "${VERSIONS_FILE}"' "${SETUP}" && pass "versions.env nutzt ebenfalls write_managed" || fail "versions.env nutzt write_managed nicht"
 
 # SSH-Drop-In: eigene Policy-Datei,
@@ -293,9 +297,6 @@ fi
 grep -qF -- "docker inspect --type container -f '{{.State.Status}}'" "${SETUP}" \
   && pass "Abschlusscheck fragt State.Status ab (Restart-Loop kein fälschliches [OK])" \
   || fail "check_container_running nutzt nicht State.Status + --type container"
-grep -qF -- 'label=com.docker.compose.project=coder' "${SETUP}" \
-  && pass "postgres_data-Filter traegt Projektlabel (fremdes Projekt trifft nicht)" \
-  || fail "Projektlabel am postgres_data-Filter fehlt"
 L_SSHD=$(grep -nF 'sshd -T lieferte keinen Port' "${SETUP}" | head -n1 | cut -d: -f1)
 L_LOCK=$(grep -nF 'exec 8>>/opt/coder/.maintenance.lock' "${SETUP}" | head -n1 | cut -d: -f1)
 L_S1=$(grep -nF '[1/7] Docker Engine installieren' "${SETUP}" | head -n1 | cut -d: -f1)

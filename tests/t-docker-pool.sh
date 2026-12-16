@@ -206,6 +206,39 @@ run_pool "${DAEMON_INVALID}" 198.18.0.0/16 24 || RC=$?
   && pass "mehrere Pools werden abgewiesen und nicht umgeschrieben" \
   || fail "mehrere Pools akzeptiert oder umgeschrieben"
 
+# Reale Netzabfrage und Startreihenfolge mit Docker-Stub. Bei der ersten
+# Installation vergibt Docker das Subnetz erst beim Start von Postgres.
+awk '/^compose_subnet\(\)/{f=1} f{print} f&&/^}$/{exit}' "$SETUP" > "$WORK/network.sh"
+awk '/^COMPOSE_SUBNET=""/,/^write_compose$/' "$SETUP" >> "$WORK/network.sh"
+awk '/^if \[ -z "\$COMPOSE_SUBNET" \]/,/^fi$/' "$SETUP" >> "$WORK/network.sh"
+for scenario in fresh existing foreign; do
+  if SCENARIO="$scenario" bash -euo pipefail -c '
+    docker() {
+      case "$1 $2" in
+        "network ls") if [ "$SCENARIO" != fresh ]; then echo coder_default; fi ;;
+        "network inspect")
+          project=coder
+          if [ "$SCENARIO" = foreign ]; then project=other; fi
+          jq -n --arg p "$project" "[{Driver:\"bridge\",Labels:{\"com.docker.compose.project\":\$p,\"com.docker.compose.network\":\"default\"},IPAM:{Config:[{Subnet:\"198.18.5.0/24\"}]}}]" ;;
+        "compose up") echo "$*" ;;
+        *) exit 99 ;;
+      esac
+    }
+    write_compose() { echo "render:$COMPOSE_SUBNET"; }
+    source "$1"
+  ' _ "$WORK/network.sh" > "$OUT" 2>&1; then
+    case "$scenario:$(cat "$OUT")" in
+      fresh:$'render:\ncompose up -d postgres\nrender:198.18.5.0/24'|existing:render:198.18.5.0/24)
+        pass "$scenario: Coder vertraut nur dem ermittelten Compose-Netz und Loopback" ;;
+      *) fail "$scenario: unerwartete Netz- oder Startfolge" ;;
+    esac
+  elif [ "$scenario" = foreign ] && grep -q 'kein eindeutiges IPv4-Netz' "$OUT"; then
+    pass "fremdes coder_default wird nicht als Proxy-Quelle übernommen"
+  else
+    fail "$scenario: Ermittlung des Compose-Netzes fehlgeschlagen"
+  fi
+done
+
 if [ "${FAIL}" -eq 0 ]; then
   echo "T-DOCKER-POOL: ALLE PRUEFUNGEN BESTANDEN"
 fi

@@ -80,6 +80,10 @@ grep -q 'wird nichts geändert' "${OUT}" \
   || fail "Hinweis auf --apply fehlt"
 
 OUT1="${WORK}/out1.txt"
+bash "${TOOL}" --from-json "${WORK}/fixture" --template sql --limit 1 > "${OUT1}"
+[ "$(grep -c 'würde aktualisieren:' "$OUT1" || true)" -eq 1 ] && grep -q 'würde aktualisieren: alt-1' "$OUT1" \
+  && pass "Trockenlauf beachtet --limit" || fail "Trockenlauf zeigt eine andere Auswahl als --apply"
+
 bash "${TOOL}" --from-json "${WORK}/fixture" --template sql --workspace alt-1 > "${OUT1}"
 grep -q 'Veraltet: 1 ' "${OUT1}" \
   && pass "--workspace beschränkt die Auswahl" \
@@ -113,6 +117,7 @@ fi
 mkdir "$WORK/bin"
 cat > "$WORK/bin/coder" <<'FAKE'
 #!/bin/bash
+echo "CLI $1" >> "$CALLS"
 case "$1" in
   list) cat "$FIXTURE/workspaces.json" ;;
   templates) cat "$FIXTURE/templates.json" ;;
@@ -150,6 +155,24 @@ esac
 FAKE
 chmod +x "$WORK/bin/"*
 : > "$WORK/calls"
+mkdir "$WORK/login"
+echo 'https://school.invalid/templates' > "$WORK/login/url"
+echo 'synthetic-school' > "$WORK/login/session"
+for tool in diagnose update-workspaces exam-workspaces; do
+  case "$tool" in
+    diagnose) args=() ;;
+    update-workspaces) args=(--template sql --apply) ;;
+    exam-workspaces) args=(snapshot --out "$WORK/snapshot.tsv") ;;
+  esac
+  if PATH="$WORK/bin:$PATH" CALLS="$WORK/calls" CODER_CONFIG_DIR="$WORK/login" \
+      CODER_URL=http://127.0.0.1:3000 CODER_SESSION_TOKEN="" \
+      bash "$REPO_ROOT/tools/$tool.sh" "${args[@]}" > "$OUT" 2>&1 \
+      || [ -s "$WORK/calls" ] || ! grep -q 'weicht vom CLI-Login ab' "$OUT"; then
+    fail "$tool: fremdes Ziel nicht vor dem ersten Aufruf abgewiesen"
+  else
+    pass "$tool: Schulsitzung bleibt bei abweichender Ziel-URL lokal"
+  fi
+done
 if PATH="$WORK/bin:$PATH" FIXTURE="$WORK/fixture" CALLS="$WORK/calls" \
     CODER_URL=https://example.invalid CODER_CONFIG_DIR="$WORK/no-login" CODER_SESSION_TOKEN="" \
     bash "$TOOL" --template sql --apply > "$WORK/no-token.out" 2>&1 \
@@ -185,6 +208,17 @@ for scenario in normal started current read-error template-changed conflict time
       || fail "Timeout-Bericht fehlt oder ist falsch" ;;
   esac
 done
+
+: > "$WORK/calls"
+if PATH="$WORK/bin:$PATH" FIXTURE="$WORK/fixture" ACTIVE="$ACTIVE" CALLS="$WORK/calls" \
+    SCENARIO=started CODER_CONFIG_DIR="$WORK/login" CODER_URL=https://school.invalid/ CODER_SESSION_TOKEN="" \
+    bash "$TOOL" --template sql --limit 1 --apply > "$OUT" 2>&1 \
+    && [ "$(grep -c 'https://school.invalid/api/v2/workspaces/' "$WORK/calls" || true)" -eq 1 ] \
+    && grep -q '1 übersprungen' "$OUT"; then
+  pass "passender CLI-Login: --limit zieht nach einem Nutzerstart keinen weiteren Workspace nach"
+else
+  fail "CLI-Login oder --limit bei Nutzerstart fehlerhaft"
+fi
 
 # Eine verlorene POST-Antwort beweist nicht, dass der Server keinen Build
 # angelegt hat. Nicht den nächsten Workspace bearbeiten oder blind neu posten.

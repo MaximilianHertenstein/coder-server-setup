@@ -43,8 +43,11 @@ Platzbedarf. Die Produktionsdomain bleibt dem Schulserver vorbehalten.
 ssh -N -L 127.0.0.1:3000:172.17.0.1:3000 root@2.29.11.30
 ```
 
-Auf dem eigenen Rechner mit `CODER_URL=http://127.0.0.1:3000` und einer
-separaten Testsession arbeiten, z. B. über ein eigenes `CODER_CONFIG_DIR`.
+Auf dem eigenen Rechner eine separate Testsession für
+`CODER_URL=http://127.0.0.1:3000` verwenden. Die Linux-CLI liest bei
+einem URL-Wechsel weiterhin den Token aus dem bisherigen Verzeichnis.
+Darum vor dem Login ein eigenes `CODER_CONFIG_DIR` setzen und einen
+eventuell exportierten `CODER_SESSION_TOKEN` aus der Umgebung entfernen.
 Der Agent kann sich per Root-SSH selbst einen kurzlebigen Test-Token
 beschaffen. Test-Workspaces mit `--stop-after 1h` anlegen, danach
 Workspaces löschen, Test-Token widerrufen und Tunnel schließen.
@@ -104,12 +107,19 @@ am selben Ziel ausführen. Für den Rückweg die vorherige Version aktivieren.
 
 ## 4. Setup und Templates testen
 
-Nur für vollständige Setup-Proben auf Hetzner. Das Test-`setup.conf`
-bleibt vor Ort; übertrage ausschließlich die benötigten Quellen:
+Nur für vollständige Setup-Proben auf Hetzner. Übertrage nur die von Git
+erfassten Quellen aus dem Arbeitsverzeichnis. Ein rekursives `rsync tools`
+würde auch ignorierte Klassen-PDFs mit Passwörtern kopieren.
 
 ```bash
-rsync -a setup-coder.sh setup.conf.example scripts tests tools RESTORE.md \
-  root@2.29.11.30:/root/coder-server-setup/
+git ls-files -z -- setup-coder.sh setup.conf.example 'scripts/*.sh' 'tests/*.sh' 'tools/*.sh' RESTORE.md |
+  rsync -a --from0 --files-from=- . root@2.29.11.30:/root/coder-server-setup/
+```
+
+Vor beiden Setup-Läufen auf dem Testhost die Testdomain, `ACME_EMAIL`
+und die Staging-CA über `setup.conf` oder die Umgebung setzen.
+
+```bash
 ssh root@2.29.11.30 'cd /root/coder-server-setup && ./setup-coder.sh && ./setup-coder.sh'
 ```
 

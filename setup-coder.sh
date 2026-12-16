@@ -6,7 +6,7 @@
 # Aufruf als root (ohne root bricht das Skript vor jeder Änderung ab):
 #   chmod +x setup-coder.sh
 #   sudo ./setup-coder.sh
-# Persistente Werte (Domain, ACME-Mail, fail2ban-Admin-IP) in setup.conf
+# Persistente Werte (Domain, ACME, fail2ban-Admin-IP, Docker-Adresspool) in setup.conf
 # ablegen (Vorlage: setup.conf.example, gitignored) – die überlebt Re-Runs.
 # Für einen Lauf gilt weiterhin: sudo env DOMAIN_CODER=… ./setup-coder.sh
 # (Umgebung schlägt setup.conf, setup.conf schlägt den Default).
@@ -45,6 +45,10 @@ if [ ! -r "${SETUP_DIR}/scripts/lib/oidc-config.sh" ]; then
 fi
 # shellcheck source=scripts/lib/oidc-config.sh
 . "${SETUP_DIR}/scripts/lib/oidc-config.sh"
+# shellcheck source=scripts/lib/compose-volumes.sh
+. "${SETUP_DIR}/scripts/lib/compose-volumes.sh"
+# shellcheck source=scripts/lib/coder-env.sh
+. "${SETUP_DIR}/scripts/lib/coder-env.sh"
 
 # Root ist Pflicht – zuerst, vor jeder Prüfung und jeder Änderung: Lock,
 # Rechte und Dateien unter /opt/coder gehören root, und die Wartungsskripte
@@ -628,13 +632,18 @@ cd /opt/coder
 # still neu gewürfelt (das würde die DB-Anmeldung zerstören) – stattdessen
 # Abbruch mit Reparaturanleitung. mktemp legt die Temp-Datei als 0600 an
 # (root-owned) – kein zusätzliches install/chown/chmod nötig.
-if [ ! -f /opt/coder/.env ]; then
+# Compose gibt exportierten Werten Vorrang vor den geprüften Dateiwerten.
+unset POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD
+if [ ! -e /opt/coder/.env ] && [ ! -L /opt/coder/.env ]; then
   # A5/P-011: fehlt die .env NUR teilweise, bricht das Skript unten ab. Fehlt
   # sie ganz, würde dieser Zweig frische Passwörter würfeln, während
   # coder_postgres_data die alten behält – sonst käme Coder nicht an die DB
   # (Crashloop) und nichts würde warnen. Also vor dem Würfeln prüfen, ob die
   # Datenbank-Volume schon existiert; im Zweifel abbrechen statt zerstören.
-  DOCKER_VOLUMES="$(docker volume ls -q 2>/dev/null || true)"
+  if ! DOCKER_VOLUMES="$(coder_data_volumes)"; then
+    echo "Fehler: Docker-Volumes nicht prüfbar, keine neue .env angelegt." >&2
+    exit 1
+  fi
   if grep -qx 'coder_postgres_data' <<< "${DOCKER_VOLUMES}"; then
     echo "Fehler: /opt/coder/.env fehlt, aber das Volume coder_postgres_data existiert." >&2
     echo "Abbruch ohne Änderung – neu gewürfelte Passwörter würden die bestehende" >&2
@@ -663,33 +672,13 @@ EOF
   echo "Bei Bedarf gezielt abrufen: sudo sed -n 's/^GRAFANA_ADMIN_PASSWORD=//p' /opt/coder/.env"
   echo "Das interne Postgres-Passwort bleibt ebenfalls in /opt/coder/.env."
   echo "------------------------------------------------------------"
-elif grep -qE '^POSTGRES_PASSWORD=[^[:space:]]+' /opt/coder/.env \
-  && grep -qE '^GRAFANA_ADMIN_PASSWORD=[^[:space:]]+' /opt/coder/.env; then
-  echo "/opt/coder/.env existiert bereits und ist vollständig – wird nicht überschrieben."
-  # B2-003: Newline/NUL im .env-Wert hart abweisen, bevor der Werteparitäts-
-  # Check grün meldet. Ein Hand-Edit kann den Wert über eine zweite Zeile
-  # fortsetzen; grep/cut und docker compose lesen dann nur die erste Zeile.
-  if [ "$(sh -c 'LC_ALL=C tr -d -c "\000" < /opt/coder/.env | wc -c')" -ne 0 ] \
-    || grep -qvE '^[A-Za-z_][A-Za-z0-9_]*=|^#|^$' /opt/coder/.env; then
-    echo "Fehler: .env-Wert enthält Newline/NUL – wird nicht still getrimmt." >&2
-    echo "Reparatur: fehlerhafte .env-Zeile manuell korrigieren (einzeiliger Wert je Schlüssel), danach Setup erneut." >&2
-    exit 1
-  fi
-  # B-014/B2-003: Hex-Validierung bleibt fail-closed (auch im Setup-Re-Run),
-  # aber nur für POSTGRES_PASSWORD – Nicht-Hex bricht die Postgres-Connection-
-  # URL. GRAFANA_ADMIN_PASSWORD ist frei wählbar; gedreht wird per grafana cli
-  # (OPERATIONS.md „Passwörter rotieren"), der .env-Eintrag ist nur die
-  # abrufbare Kopie (POSTGRES manuell in DB und .env abgleichen: TROUBLESHOOTING.md A4).
-  if ! grep -qE '^POSTGRES_PASSWORD=[0-9a-f]+$' /opt/coder/.env; then
-    echo "Fehler: /opt/coder/.env: POSTGRES_PASSWORD ist nicht-hex." >&2
-    echo "Reparatur: siehe TROUBLESHOOTING.md (A4), danach Setup erneut." >&2
-    exit 1
-  fi
 else
-  echo "Fehler: /opt/coder/.env existiert, ist aber unvollständig (mindestens ein Schlüssel fehlt/leer)." >&2
-  echo "Abbruch ohne Änderung – Passwörter werden NICHT neu gewürfelt (neu würfeln würde die Datenbank-Anmeldung zerstören)." >&2
-  echo "Reparatur: fehlende Schlüssel in /opt/coder/.env ergänzen (vorhandene Werte behalten) oder bei Totalverlust Restore nach Runbook; danach Setup erneut laufen lassen." >&2
-  exit 1
+  if [ -f /opt/coder/.env ] && [ ! -L /opt/coder/.env ]; then
+    chown root:root /opt/coder/.env
+    chmod 600 /opt/coder/.env
+  fi
+  check_coder_env /opt/coder/.env
+  echo "/opt/coder/.env ist vollständig. Vorhandene Passwörter bleiben erhalten."
 fi
 
 # ---- IServ-OIDC (optional) ------------------------------------------------
@@ -721,6 +710,15 @@ else
   fi
 fi
 
+compose_subnet() {
+  docker network inspect coder_default | jq -er '
+    .[0] | select(.Driver == "bridge"
+      and .Labels["com.docker.compose.project"] == "coder"
+      and .Labels["com.docker.compose.network"] == "default")
+    | [.IPAM.Config[].Subnet | select(contains(":") | not)]
+    | select(length == 1) | .[0] | select(test("^[0-9.]+/[1-9][0-9]?$"))'
+}
+
 # docker-compose.yml
 # WICHTIG: \${...} bleibt hier absichtlich für Docker Compose stehen (wird aus
 # /opt/coder/.env aufgelöst); ${DOMAIN_CODER} etc. werden dagegen jetzt von
@@ -733,6 +731,7 @@ fi
 # Verzeichnisses würde die laufenden Container als fremd behandeln und einen
 # zweiten Stack nebenan aufbauen. Gleichzeitig ist der Name damit unabhängig
 # davon, von wo aus compose aufgerufen wird.
+write_compose() {
 write_managed "/opt/coder/docker-compose.yml" 644 validate_compose <<EOF
 name: coder
 
@@ -796,12 +795,9 @@ ${OIDC_COMPOSE_BLOCK}
       - CODER_AI_GATEWAY_ENABLED=false
       # BYOK bleibt aus, falls das Gateway je wieder eingeschaltet wird.
       - CODER_AI_GATEWAY_ALLOW_BYOK=false
-      # A8: Coder sitzt hinter Caddy und sieht ohne diese Werte nur die
-      # Container-IP des Proxys – Audit-Log und IP-Rate-Limits würden überall
-      # dieselbe Adresse zeigen. Vertrauen nur Docker-Netz (172.16.0.0/12,
-      # Compose-Default-Subnetze) und Loopback; Header nur X-Forwarded-For.
+      # Nur das Compose-Netz mit Caddy vertrauen, nie den ganzen Docker-Pool.
       - CODER_PROXY_TRUSTED_HEADERS=X-Forwarded-For
-      - CODER_PROXY_TRUSTED_ORIGINS=172.16.0.0/12,127.0.0.1/8
+      - CODER_PROXY_TRUSTED_ORIGINS=${COMPOSE_SUBNET:+${COMPOSE_SUBNET},}127.0.0.1/8
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
 
@@ -947,6 +943,15 @@ volumes:
   prometheus_data:
   grafana_data:
 EOF
+}
+
+COMPOSE_SUBNET=""
+network_name=$(docker network ls --filter 'name=^coder_default$' --format '{{.Name}}')
+if [ -n "$network_name" ]; then
+  COMPOSE_SUBNET=$(compose_subnet) || { echo "Fehler: coder_default ist kein eindeutiges IPv4-Netz des Coder-Stacks." >&2; exit 1; }
+fi
+write_compose
+check_coder_project
 
 # A2/B-013: Bilder JETZT ziehen, bevor die Container-Dateien geschrieben
 # werden – die Validierer für Caddyfile/Prometheus brauchen die Images, und
@@ -1402,12 +1407,12 @@ write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 
     {
       "id": 11,
       "type": "timeseries",
-      "title": "Arbeitsspeicher je Workspace",
-      "description": "Working Set der Workspace-Container und das konfigurierte Limit (4 GB). Zeigt, ob ein Workspace wirklich an sein Limit stoesst.",
+      "title": "Arbeitsspeicher je Workspace (% des Limits)",
+      "description": "Working Set jedes Workspace-Containers in Prozent seines konfigurierten Speicherlimits.",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 40 },
       "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
       "fieldConfig": {
-        "defaults": { "unit": "bytes", "min": 0,
+        "defaults": { "unit": "percent", "min": 0, "max": 100,
           "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
         "overrides": []
       },
@@ -1416,8 +1421,7 @@ write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 
         "tooltip": { "mode": "multi", "sort": "none" }
       },
       "targets": [
-        { "refId": "A", "expr": "container_memory_working_set_bytes{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}", "legendFormat": "{{name}}" },
-        { "refId": "B", "expr": "container_spec_memory_limit_bytes{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}", "legendFormat": "Limit {{name}}" }
+        { "refId": "A", "expr": "100 * container_memory_working_set_bytes{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"} / (container_spec_memory_limit_bytes{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"} > 0)", "legendFormat": "{{name}}" }
       ]
     },
     {
@@ -1439,6 +1443,48 @@ write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 
       "targets": [
         { "refId": "A", "expr": "rate(container_cpu_usage_seconds_total{job=\"cadvisor\", cpu=\"total\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}[5m])", "legendFormat": "{{name}}" }
       ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Provisioner: Warteschlange und Build-Dauer",
+      "description": "95. Perzentil der Wartezeit und der Build-Dauer in den letzten fünf Minuten. Ohne messbaren Zähleranstieg bleibt die Linie leer. Steigt die Wartezeit, prüfe, ob alle Daemons belegt sind.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 56 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "s", "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(coderd_provisioner_job_queue_wait_seconds_bucket{job=\"coder\", job_type=\"workspace_build\"}[5m])))", "legendFormat": "Warteschlange p95" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(coderd_provisionerd_workspace_build_timings_seconds_bucket{job=\"coder\"}[5m])))", "legendFormat": "Build-Dauer p95" }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Provisioner: laufende Jobs",
+      "description": "Laufende Provisioner-Jobs im Vergleich zur Anzahl der konfigurierten Daemons.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 56 },
+      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "min": 0, "decimals": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(coderd_provisionerd_jobs_current{job=\"coder\"}) or vector(0)", "legendFormat": "laufende Jobs" },
+        { "refId": "B", "expr": "max(coderd_provisionerd_num_daemons{job=\"coder\"})", "legendFormat": "Daemons" }
+      ]
     }
   ]
 }
@@ -1457,18 +1503,14 @@ GRAFANA_PROV_AFTER=$(find /opt/coder/grafana/provisioning -type f 2>/dev/null | 
 # Schritt 5, würde eine Unterbrechung zwischen "up -d" und Schritt 5 den
 # Re-Run genau dort aufbrechen. write_managed prueft *.sh per bash -n und
 # schreibt atomar.
+install -d -m 0755 /opt/coder/lib
+write_managed "/opt/coder/lib/oidc-config.sh" 644 < "${SETUP_DIR}/scripts/lib/oidc-config.sh"
+write_managed "/opt/coder/lib/compose-volumes.sh" 644 < "${SETUP_DIR}/scripts/lib/compose-volumes.sh"
+write_managed "/opt/coder/lib/coder-env.sh" 644 < "${SETUP_DIR}/scripts/lib/coder-env.sh"
 for _src in "${SETUP_DIR}"/scripts/*.sh; do
   _src_base="$(basename "${_src}")"
   write_managed "/opt/coder/${_src_base}" 755 < "${_src}"
 done
-# OIDC: Die DOCKER-USER-Ausnahme muss stehen, BEVOR der coder-Container mit
-# aktivem OIDC startet (Schritt 3). Sonst läuft er in eine Startschleife,
-# bis Schritt 4 die Regel setzt. Auf einer Erstinstallation existiert das
-# Compose-Netz noch nicht; dann ist OIDC ohnehin inaktiv.
-if [ -n "${OIDC_INTERNAL_HOST:-}" ]; then
-  /opt/coder/workspace-egress.sh \
-    || warn "OIDC-Egress-Ausnahme konnte vor dem Stack-Start nicht gesetzt werden"
-fi
 # Alten TLS-Check-Bestand (check-tls.sh, Cron, Metrik, Log) still entfernen –
 # Caddy betreibt ACME selbst, eine eigene Zählung gibt es nicht (D-TLS);
 # jeweils idempotenter No-Op.
@@ -1506,20 +1548,16 @@ fi
 # Dump gestartet (gepinntes Major-Image, vorhandenes Volume – keine
 # Coder-Migration, der läuft erst
 # mit dem Coder-Container in Schritt 3).
-# Projekt-Label (name: coder, steht in der Compose-Datei): ohne das würde
-# auch das postgres_data eines FREMDEN Compose-Projekts diesen Pfad auslösen.
 # A3: Vor dem Start festhalten, ob das Volume in DIESEM Lauf neu angelegt
 # wird (Vor-Check vor "up -d") – unabhängig von alten Backup-Dateien. Nur
 # dann ist der Backup-Testlauf weiter unten Pflicht (B21), auch wenn Reste
 # früherer Dumps noch herumliegen (z. B. nach manuellem Volume-Löschen).
 PG_VOLUME_NEW=true
-if ! _pg_volumes=$(docker volume ls -q \
-    --filter "label=com.docker.compose.project=coder" \
-    --filter "label=com.docker.compose.volume=postgres_data" 2>/dev/null); then
+if ! DOCKER_VOLUMES=$(coder_data_volumes); then
   echo "FEHLER: DB-Volume nicht prüfbar – Docker-Inventur fehlgeschlagen, kein Stack-Start." >&2
   exit 1
 fi
-if [ -n "${_pg_volumes}" ]; then
+if grep -qx 'coder_postgres_data' <<< "$DOCKER_VOLUMES"; then
   PG_VOLUME_NEW=false
   if [ ! -x /opt/coder/backup.sh ]; then
     echo "FEHLER: DB-Volume vorhanden, aber /opt/coder/backup.sh fehlt – inkonsistente Installation, kein Upgrade ohne Backup-Möglichkeit." >&2
@@ -1556,6 +1594,17 @@ if [ -n "${_pg_volumes}" ]; then
       exit 1
     fi
   fi
+fi
+
+# Ohne Netz beim Pull kennt erst Compose das Subnetz. Erst nach der
+# Volume-Inventur Postgres starten, damit der Erstlauf sein Backup bekommt.
+if [ -z "$COMPOSE_SUBNET" ]; then
+  docker compose up -d postgres
+  COMPOSE_SUBNET=$(compose_subnet) || { echo "Fehler: IPv4-Netz von coder_default nicht ermittelbar." >&2; exit 1; }
+  write_compose
+fi
+if [ "$OIDC_ACTIVE" -eq 1 ] && [ -n "${OIDC_INTERNAL_HOST:-}" ]; then
+  /opt/coder/workspace-egress.sh
 fi
 
 # A2: Compose/Caddyfile/Prometheus wurden in Schritt 2 bereits validiert, BEVOR
@@ -1900,10 +1949,9 @@ pid_filename /run/squid/coder-package-proxy.pid
 
 acl CONNECT method CONNECT
 acl SSL_ports port 443
-acl erlaubte_ziele dstdomain .pypi.org .pythonhosted.org .maven.apache.org .maven.org
+acl erlaubte_ziele dstdomain -n pypi.org files.pythonhosted.org repo.maven.apache.org repo1.maven.org
 
 http_access allow CONNECT SSL_ports erlaubte_ziele
-http_access allow erlaubte_ziele
 http_access deny all
 
 # CONNECT-Tunnel sind nicht cachebar; kein Plattencache noetig.
@@ -2007,10 +2055,8 @@ else
 fi
 # OIDC: Löst die Schul-DNS den Issuer intern nach RFC1918 auf, braucht das
 # Compose-Netz eine Ausnahme, sonst startet Coder mit aktivem OIDC nicht.
-if [ -n "${OIDC_INTERNAL_HOST:-}" ]; then
-  _compose_subnet="$(docker network inspect coder_default \
-    -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2> /dev/null | head -n1 || true)"
-  if [ -n "${_compose_subnet}" ] && iptables -C DOCKER-USER -s "${_compose_subnet}" \
+if [ "$OIDC_ACTIVE" -eq 1 ] && [ -n "${OIDC_INTERNAL_HOST:-}" ]; then
+  if iptables -C DOCKER-USER -s "$COMPOSE_SUBNET" \
       -d "${OIDC_INTERNAL_HOST}/32" -p tcp --dport 443 -j RETURN 2> /dev/null; then
     ok "OIDC: DOCKER-USER erlaubt dem Compose-Netz den internen Issuer ${OIDC_INTERNAL_HOST}:443"
   else

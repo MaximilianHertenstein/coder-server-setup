@@ -10,6 +10,8 @@
 # CODER_SESSION_TOKEN übergeben.
 set -euo pipefail
 umask 077
+# shellcheck source=tools/class-accounts.inc.sh
+. "$(dirname "${BASH_SOURCE[0]}")/class-accounts.inc.sh"
 
 DEFAULT_CODER_URL="https://coder.ghse-unterricht.de"
 
@@ -121,32 +123,7 @@ CODER_URL=${CODER_URL%/}
 [ "$TIMEOUT" -ge 30 ] && [ "$TIMEOUT" -le 3600 ] \
   || die "Zeitlimit muss zwischen 30 und 3600 Sekunden liegen"
 
-normalize_class() {
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
-    | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//'
-}
-
-valid_class() {
-  [ -n "$1" ] && [ "${#1}" -le 24 ] \
-    && [[ "$1" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
-}
-
-if [ -z "$CLASS" ]; then
-  if [ -t 0 ]; then
-    while :; do
-      IFS= read -r -p "Klassenname (z. B. 10a): " CLASS || die "Abgebrochen."
-      CLASS=$(normalize_class "$CLASS")
-      valid_class "$CLASS" && break
-      warn "Bitte a-z, 0-9 und Bindestriche verwenden (max. 24 Zeichen)."
-    done
-  else
-    die "Klasse fehlt (--class) und stdin ist kein Terminal"
-  fi
-else
-  CLASS=$(normalize_class "$CLASS")
-  valid_class "$CLASS" \
-    || die "Klassenname '$CLASS' ist ungültig (a-z, 0-9, Bindestriche; max. 24 Zeichen)"
-fi
+read_class
 
 if [ -n "${CONFIRM_CLASS}" ] && [ "${CONFIRM_CLASS}" != "${CLASS}" ]; then
   die "--confirm-class '${CONFIRM_CLASS}' passt nicht zu --class '${CLASS}'."
@@ -155,17 +132,6 @@ if [ "${ASSUME_YES}" -eq 1 ] && [ "${DRY_RUN}" -eq 0 ] \
   && [ "${CONFIRM_CLASS}" != "${CLASS}" ]; then
   die "--yes braucht --confirm-class '${CLASS}' (Schutz vor einem falschen Klassennamen)."
 fi
-
-if [ -z "${CODER_SESSION_TOKEN:-}" ]; then
-  if [ -t 0 ]; then
-    printf 'Owner-Token (Eingabe bleibt unsichtbar): ' >&2
-    IFS= read -rs CODER_SESSION_TOKEN || die "Kein Token eingegeben"
-    printf '\n' >&2
-  else
-    die "CODER_SESSION_TOKEN ist nicht gesetzt und stdin ist kein Terminal"
-  fi
-fi
-[ -n "$CODER_SESSION_TOKEN" ] || die "Kein Token eingegeben"
 
 TMPDIR=$(mktemp -d)
 chmod 700 "$TMPDIR"
@@ -192,71 +158,34 @@ cleanup() {
 }
 trap cleanup EXIT
 
-printf 'header = "Coder-Session-Token: %s"\n' "$CODER_SESSION_TOKEN" > "$CFG"
 : > "$PENDING"
 : > "$FAILED"
 : > "$REMAIN"
 
-api() {
-  local method=$1 path=$2 data=${3:-} code
-  if [ -n "$data" ]; then
-    code=$(printf '%s' "$data" | curl -sS --max-time 30 -K "$CFG" \
-      -X "$method" -H 'Content-Type: application/json' \
-      --data-binary @- -o "$BODY" -w '%{http_code}' \
-      "$CODER_URL$path" || true)
-  else
-    code=$(curl -sS --max-time 30 -K "$CFG" -X "$method" \
-      -o "$BODY" -w '%{http_code}' "$CODER_URL$path" || true)
-  fi
-  printf '%s' "${code:-000}"
-}
-
-code=$(api GET /api/v2/users/me)
-if [ "$code" != "200" ]; then
-  [ -s "$BODY" ] && cat "$BODY" >&2
-  die "Login am Coder-Server fehlgeschlagen (HTTP $code). CODER_URL und Token prüfen."
-fi
-ME=$(jq -r '.username // empty' "$BODY")
-jq -e '.roles // [] | map(.name) | index("owner")' "$BODY" > /dev/null \
-  || die "Der Token gehört nicht zu einem Owner-Konto."
+class_login
 
 code=$(api GET /api/v2/users)
 [ "$code" = "200" ] || {
-  [ -s "$BODY" ] && cat "$BODY" >&2
   die "Konten konnten nicht geladen werden (HTTP $code)."
 }
 
-jq -r --arg cls "$CLASS" '
-  .users[]
-  | select(.username | test("^" + $cls + "-[0-9]+$"))
-  | [.id, .username, ((.roles // []) | map(.name) | join(",")),
-     (.is_service_account // false)]
-  | @tsv
-' "$BODY" | sort -t $'\t' -k2,2 > "$TARGETS"
+class_targets | sort -t $'\t' -k2,2 > "$TARGETS"
 
 if [ ! -s "$TARGETS" ]; then
   printf 'Keine Konten der Klasse %s gefunden – nichts zu löschen.\n' "$CLASS"
   exit 0
 fi
 
-while IFS=$'\t' read -r id user roles service; do
-  [ "$user" != "$ME" ] || die "Das eigene Konto ($user) passt auf das Muster und wird nicht gelöscht."
-  [ "$service" != "true" ] || die "Konto $user ist ein Service-Account und wird nicht gelöscht."
-  case ",$roles," in
-    *,owner,*) die "Konto $user hat Owner-Rechte und wird nicht automatisch gelöscht." ;;
-  esac
-done < "$TARGETS"
-
 list_workspaces() {
-  local user=$1
-  local code
+  local user=$1 owner_id=$2 code
   code=$(api GET "/api/v2/workspaces?q=owner%3A$user")
   [ "$code" = "200" ] || {
-    [ -s "$BODY" ] && cat "$BODY" >&2
     die "Workspaces von $user konnten nicht geladen werden (HTTP $code)."
   }
-  jq -r '
-    .workspaces[]
+  jq -r --arg owner "$owner_id" '
+    if (.workspaces | type) == "array" and (.workspaces | length) == .count
+       and all(.workspaces[]; .owner_id == $owner and (.id | type == "string" and length > 0))
+    then .workspaces[] else error("Unvollständige Liste oder fremder Workspace") end
     | [.id, .name, .latest_build.id, .latest_build.transition,
        .latest_build.job.status]
     | @tsv
@@ -264,10 +193,10 @@ list_workspaces() {
 }
 
 printf '\nKonten der Klasse %s auf %s:\n' "$CLASS" "$CODER_URL"
-while IFS=$'\t' read -r id user roles service; do
-  list_workspaces "$user"
+while IFS=$'\t' read -r id user email; do
+  list_workspaces "$user" "$id"
   count=$(wc -l < "$WS" | tr -d ' ')
-  printf '  %-24s %-8s %s Workspace(s)\n' "$user" "$roles" "$count"
+  printf '  %-24s %-8s %s Workspace(s)\n' "$user" "$email" "$count"
   while IFS=$'\t' read -r wid wname bid transition status; do
     printf '      - %s (%s)\n' "$wname" "$transition"
   done < "$WS"
@@ -291,14 +220,13 @@ fi
 
 # Konten sperren, damit während des Aufräumens keine neuen Workspaces
 # entstehen und sich niemand mehr anmeldet.
-while IFS=$'\t' read -r id user roles service; do
+while IFS=$'\t' read -r id user email; do
   code=$(api PUT "/api/v2/users/$id/status/suspend")
   case "$code" in
     200|204)
       printf 'Gesperrt: %s\n' "$user"
       ;;
     *)
-      [ -s "$BODY" ] && cat "$BODY" >&2
       die "Konto $user konnte nicht gesperrt werden (HTTP $code). Bereits gesperrte Konten bleiben gesperrt; erneuter Lauf setzt fort."
       ;;
   esac
@@ -306,8 +234,8 @@ done < "$TARGETS"
 
 # Workspace-Löschungen anstoßen; bereits laufende Löschungen übernehmen.
 ws_total=0
-while IFS=$'\t' read -r id user roles service; do
-  list_workspaces "$user"
+while IFS=$'\t' read -r id user email; do
+  list_workspaces "$user" "$id"
   while IFS=$'\t' read -r wid wname bid transition status; do
     ws_total=$((ws_total + 1))
     if [ "$transition" = "delete" ]; then
@@ -331,7 +259,6 @@ while IFS=$'\t' read -r id user roles service; do
       200|201)
         ;;
       *)
-        [ -s "$BODY" ] && cat "$BODY" >&2
         die "Workspace $user/$wname konnte nicht gelöscht werden (HTTP $code)."
         ;;
     esac
@@ -391,8 +318,8 @@ if [ -s "$FAILED" ]; then
 fi
 
 # Sicherheitsnetz: Coder verweigert das Löschen von Konten mit Workspaces.
-while IFS=$'\t' read -r id user roles service; do
-  list_workspaces "$user"
+while IFS=$'\t' read -r id user email; do
+  list_workspaces "$user" "$id"
   if [ -s "$WS" ]; then
     printf '%s\n' "$user" >> "$REMAIN"
   fi
@@ -403,7 +330,7 @@ fi
 
 deleted=0
 failed=0
-while IFS=$'\t' read -r id user roles service; do
+while IFS=$'\t' read -r id user email; do
   code=$(api DELETE "/api/v2/users/$id")
   case "$code" in
     200|204|404)
@@ -412,7 +339,6 @@ while IFS=$'\t' read -r id user roles service; do
       ;;
     *)
       warn "Konto $user konnte nicht gelöscht werden (HTTP $code)."
-      [ -s "$BODY" ] && cat "$BODY" >&2
       failed=$((failed + 1))
       ;;
   esac

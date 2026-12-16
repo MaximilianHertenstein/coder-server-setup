@@ -15,7 +15,6 @@
 set -euo pipefail
 umask 077
 
-DEFAULT_CODER_URL="https://coder.ghse-unterricht.de"
 COMMAND="${1:-}"
 [ "$#" -gt 0 ] && shift || true
 
@@ -74,8 +73,7 @@ Optionen:
   -h, --help          Diese Hilfe
 
 Umgebung:
-  CODER_URL            Default: https://coder.ghse-unterricht.de
-  CODER_SESSION_TOKEN  optional; sonst Session aus `coder login`
+  CODER_URL und CODER_SESSION_TOKEN zusammen setzen oder `coder login` nutzen.
 
 snapshot schreibt ID, Name, Besitzer, Template und Erstellzeit. Die
 Dateizeit ist der Standardbeginn der Überwachung. Workspaces, die erst
@@ -130,31 +128,10 @@ if [ "${COMMAND}" = "watch" ]; then
     || die "--interval erwartet 2–300 Sekunden"
 fi
 
-load_auth() {
-  local cfg="${CODER_CONFIG_DIR:-$HOME/.config/coderv2}"
-  if [ -z "${CODER_URL:-}" ]; then
-    if [ -r "${cfg}/url" ]; then
-      CODER_URL="$(sed 's#^\(https\?://[^/]*\).*#\1#' "${cfg}/url")"
-    else
-      CODER_URL="${DEFAULT_CODER_URL}"
-    fi
-  fi
-  [ -n "${CODER_URL:-}" ] || die "CODER_URL ist nicht gesetzt"
-  CODER_URL="${CODER_URL%/}"
-
-  if [ -z "${CODER_SESSION_TOKEN:-}" ]; then
-    [ -r "${cfg}/session" ] || die "kein Token (CODER_SESSION_TOKEN oder coder login)"
-    CODER_SESSION_TOKEN="$(cat "${cfg}/session")"
-  fi
-  [ -n "${CODER_SESSION_TOKEN}" ] || die "Token ist leer"
-
-  printf 'header = "Coder-Session-Token: %s"\n' "${CODER_SESSION_TOKEN}" > "${WORK}/curl.cfg"
-  unset CODER_SESSION_TOKEN
-}
-
-api() {
-  curl -fsS --max-time 30 -K "${WORK}/curl.cfg" "$@"
-}
+# shellcheck source=tools/coder-login.inc.sh
+. "$(dirname "${BASH_SOURCE[0]}")/coder-login.inc.sh"
+load_coder_login
+use_curl_session
 
 # Holt alle Workspaces seitenweise als JSONL nach $1.
 fetch_workspaces() {
@@ -166,9 +143,8 @@ fetch_workspaces() {
     returned="$(jq -er '.workspaces | arrays | length' <<< "${page}")" || return 1
     jq -c '.workspaces[]' <<< "${page}" >> "${out}" || return 1
     offset=$((offset + returned))
-    if [ "${returned}" -eq 0 ] || [ "${offset}" -ge "${total}" ]; then
-      break
-    fi
+    [ "${offset}" -lt "${total}" ] || break
+    [ "${returned}" -gt 0 ] || return 1
   done
 }
 
@@ -183,7 +159,6 @@ write_snapshot() {
   if [ -e "${out}" ]; then
     die "${out} existiert bereits; Snapshot nicht überschreiben"
   fi
-  load_auth
   fetch_workspaces "${WORK}/workspaces.jsonl" || die "Workspaces nicht abrufbar"
   [ -s "${WORK}/workspaces.jsonl" ] || die "keine Workspaces im Snapshot"
   jq -r '[.id, .name, .owner_name, .template_name, .created_at] | @tsv' \
@@ -223,7 +198,10 @@ process_audit_since() {
       "${CODER_URL}/api/v2/audit")" || return 1
     total="$(jq -er '.count | numbers' <<< "${page}")" || return 1
     returned="$(jq -er '.audit_logs | arrays | length' <<< "${page}")" || return 1
-    [ "${returned}" -gt 0 ] || break
+    if [ "${returned}" -eq 0 ]; then
+      [ "${offset}" -ge "${total}" ] || return 1
+      break
+    fi
     rows="$(jq -r '
       .audit_logs | reverse[]
       | [.id, .time, .user.username, .ip, .user_agent,
@@ -318,7 +296,6 @@ check_running() {
 
 status_cmd() {
   local id name owner template status build next rows count=0 running=0 autostart=0
-  load_auth
   load_baseline
   fetch_workspaces "${WORK}/status.jsonl" || die "Workspaces nicht abrufbar"
   rows="$(workspace_rows "${WORK}/status.jsonl")" || die "Workspace-Status nicht lesbar"
@@ -346,7 +323,6 @@ status_cmd() {
 
 watch_cmd() {
   local since_epoch now_epoch cutoff degraded=0
-  load_auth
   load_baseline
   if [ -n "${LOG}" ]; then
     : >> "${LOG}"
@@ -401,7 +377,6 @@ watch_cmd() {
 stop_cmd() {
   local id name owner template status build next self rows
   local -a todo=()
-  load_auth
   load_baseline
   self="$(api "${CODER_URL}/api/v2/users/me" | jq -er '.username')" \
     || die "eigenes Konto nicht bestimmbar; nichts gestoppt"

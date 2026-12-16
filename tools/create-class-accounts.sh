@@ -11,6 +11,8 @@
 # Er wird nur für den Lauf benötigt und sollte kurzlebig sein.
 set -euo pipefail
 umask 077
+# shellcheck source=tools/class-accounts.inc.sh
+. "$(dirname "${BASH_SOURCE[0]}")/class-accounts.inc.sh"
 
 DEFAULT_EMAIL_DOMAIN="ghse.de"
 PASSWORD_LENGTH=14
@@ -132,32 +134,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
   command -v jq > /dev/null 2>&1 || die "jq fehlt"
 fi
 
-normalize_class() {
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
-    | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//'
-}
-
-valid_class() {
-  [ -n "$1" ] && [ "${#1}" -le 24 ] \
-    && [[ "$1" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
-}
-
-if [ -z "$CLASS" ]; then
-  if [ -t 0 ]; then
-    while :; do
-      IFS= read -r -p "Klassenname (z. B. 10a): " CLASS || die "Abgebrochen."
-      CLASS=$(normalize_class "$CLASS")
-      valid_class "$CLASS" && break
-      warn "Bitte a-z, 0-9 und Bindestriche verwenden (max. 24 Zeichen)."
-    done
-  else
-    die "Klasse fehlt (--class) und stdin ist kein Terminal"
-  fi
-else
-  CLASS=$(normalize_class "$CLASS")
-  valid_class "$CLASS" \
-    || die "Klassenname '$CLASS' ist ungültig (a-z, 0-9, Bindestriche; max. 24 Zeichen)"
-fi
+read_class
 
 if [ -z "$COUNT" ]; then
   if [ -t 0 ]; then
@@ -176,19 +153,6 @@ else
   COUNT=$((10#$COUNT))
   [ "$COUNT" -ge 1 ] && [ "$COUNT" -le 200 ] \
     || die "Anzahl muss zwischen 1 und 200 liegen"
-fi
-
-if [ "$DRY_RUN" -eq 0 ]; then
-  if [ -z "${CODER_SESSION_TOKEN:-}" ]; then
-    if [ -t 0 ]; then
-      printf 'Owner-Token (Eingabe bleibt unsichtbar): ' >&2
-      IFS= read -rs CODER_SESSION_TOKEN || die "Kein Token eingegeben"
-      printf '\n' >&2
-    else
-      die "CODER_SESSION_TOKEN ist nicht gesetzt und stdin ist kein Terminal"
-    fi
-  fi
-  [ -n "$CODER_SESSION_TOKEN" ] || die "Kein Token eingegeben"
 fi
 
 EMAIL_DOMAIN=${EMAIL_DOMAIN,,}
@@ -336,20 +300,6 @@ TYP
   } > "$out"
 }
 
-api() {
-  local method=$1 path=$2 data=${3:-} code
-  if [ -n "$data" ]; then
-    code=$(printf '%s' "$data" | curl -sS --max-time 30 -K "$CFG" \
-      -X "$method" -H 'Content-Type: application/json' \
-      --data-binary @- -o "$BODY" -w '%{http_code}' \
-      "${CODER_URL%/}$path" || true)
-  else
-    code=$(curl -sS --max-time 30 -K "$CFG" -X "$method" \
-      -o "$BODY" -w '%{http_code}' "${CODER_URL%/}$path" || true)
-  fi
-  printf '%s' "${code:-000}"
-}
-
 width=2
 [ "${#COUNT}" -gt "$width" ] && width=${#COUNT}
 
@@ -360,7 +310,8 @@ while [ "$i" -le "$COUNT" ]; do
   num=$(printf "%0${width}d" "$i")
   user="${CLASS}-${num}"
   email="${user}@${EMAIL_DOMAIN}"
-  printf '%s\t%s\t%s\n' "$user" "$email" "$(gen_password)" >> "$ROWS_ALL"
+  pw=$(gen_password)
+  printf '%s\t%s\t%s\n' "$user" "$email" "$pw" >> "$ROWS_ALL"
   i=$((i + 1))
 done
 
@@ -372,12 +323,7 @@ typst compile "$TYP" "$CHECK_PDF" > /dev/null \
 
 ORG=""
 if [ "$DRY_RUN" -eq 0 ]; then
-  printf 'header = "Coder-Session-Token: %s"\n' "$CODER_SESSION_TOKEN" > "$CFG"
-  code=$(api GET /api/v2/users/me)
-  if [ "$code" != "200" ]; then
-    [ -s "$BODY" ] && cat "$BODY" >&2
-    die "Login am Coder-Server fehlgeschlagen (HTTP $code). CODER_URL und Token prüfen."
-  fi
+  class_login
   ORG=$(jq -r '.organization_ids[0] // empty' "$BODY" 2> /dev/null || true)
   [ -n "$ORG" ] || die "Keine Organisation im Benutzerkonto gefunden"
 fi
@@ -391,20 +337,20 @@ if [ "$DRY_RUN" -eq 0 ]; then
     code=$(api GET "/api/v2/users/$user")
     case "$code" in
       200)
-        actual_email=$(jq -r '.email // empty' "$BODY" 2> /dev/null || true)
-        if [ -n "$actual_email" ] && [ "$actual_email" != "$email" ]; then
-          warn "E-Mail von $user ist $actual_email (gewünscht: $email) – wird nicht geändert"
-          email="$actual_email"
-        fi
         if [ "$RESET" -eq 1 ]; then
-          payload=$(jq -n --arg password "$pw" '{password:$password}')
-          code=$(api PUT "/api/v2/users/$user/password" "$payload")
+          if ! target=$(class_targets "$user") || [ -z "$target" ]; then
+            warn "Passwort für $user nicht geändert: Konto nicht eindeutig als Klassenkonto erkannt."
+            failed=$((failed + 1))
+            continue
+          fi
+          IFS=$'\t' read -r id user email <<< "$target"
+          payload=$(printf '%s' "$pw" | jq -Rs '{password:.}')
+          code=$(api PUT "/api/v2/users/$id/password" "$payload")
           if [ "$code" = "204" ] || [ "$code" = "200" ]; then
             printf '%s\t%s\t%s\n' "$user" "$email" "$pw" >> "$ROWS_OK"
             created=$((created + 1))
           else
             warn "Passwort für $user nicht gesetzt (HTTP $code)"
-            [ -s "$BODY" ] && cat "$BODY" >&2
             failed=$((failed + 1))
           fi
         else
@@ -414,13 +360,12 @@ if [ "$DRY_RUN" -eq 0 ]; then
         ;;
       404)
         num=${user##*-}
-        payload=$(jq -n \
+        payload=$(printf '%s' "$pw" | jq -Rs \
           --arg email "$email" \
           --arg username "$user" \
           --arg name "$CLASS $num" \
-          --arg password "$pw" \
           --arg org "$ORG" \
-          '{email:$email, username:$username, name:$name, password:$password,
+          '{email:$email, username:$username, name:$name, password: .,
             login_type:"password", user_status:"active",
             roles:["member"], organization_ids:[$org]}')
         code=$(api POST /api/v2/users "$payload")
@@ -429,7 +374,6 @@ if [ "$DRY_RUN" -eq 0 ]; then
           created=$((created + 1))
         else
           warn "Konto $user nicht angelegt (HTTP $code)"
-          [ -s "$BODY" ] && cat "$BODY" >&2
           failed=$((failed + 1))
         fi
         ;;
@@ -439,7 +383,6 @@ if [ "$DRY_RUN" -eq 0 ]; then
         ;;
       *)
         warn "Abfrage für $user fehlgeschlagen (HTTP $code)"
-        [ -s "$BODY" ] && cat "$BODY" >&2
         failed=$((failed + 1))
         ;;
     esac
@@ -463,9 +406,9 @@ fi
 banner=0
 [ "$DRY_RUN" -eq 1 ] && banner=1
 write_typst "$ROWS_OK" "$TYP" "$banner"
-PDF="$OUT_DIR/coder-zugaenge-${CLASS}-$(date '+%Y-%m-%d_%H%M%S').pdf"
+PDF=$(mktemp --suffix=.pdf "$OUT_DIR/coder-zugaenge-${CLASS}-$(date '+%Y-%m-%d_%H%M%S')-XXXXXX")
 typst compile "$TYP" "$PDF" > /dev/null \
-  || die "PDF konnte nicht erzeugt werden (typst)"
+  || { rm -f -- "$PDF"; die "PDF konnte nicht erzeugt werden (typst)"; }
 chmod 600 "$PDF"
 
 if [ "$DRY_RUN" -eq 1 ]; then

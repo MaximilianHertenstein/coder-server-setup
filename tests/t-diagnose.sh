@@ -43,7 +43,7 @@ jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 'map(.created_at = $now)' \
 mv "$WORK/jobs.tmp" "$WORK/fixture/jobs.json"
 OUT="$WORK/out.txt"
 if CODER_URL='https://fixture-user:fixture-password@example.invalid:8443/fixture-path?fixture-query=fixture-token#fixture-fragment' \
-  bash "$TOOL" --from-json "$WORK/fixture" > "$OUT"; then
+  bash "$TOOL" --from-json "$WORK/fixture" --since 08h > "$OUT"; then
   pass "Offline-Diagnose läuft ohne Server durch"
 else
   fail "Offline-Diagnose scheitert"
@@ -77,5 +77,25 @@ if bash "$TOOL" --from-json "$WORK/missing" > /dev/null 2>&1; then
   fail "fehlendes Fixture wird akzeptiert"
 else
   pass "fehlendes Fixture wird abgelehnt"
+fi
+cat > "$WORK/coder" <<'EOF'
+#!/bin/bash
+case "$1" in
+  list) echo '[]' ;;
+  provisioner) echo "${EMPTY_MESSAGE-No provisioner jobs found}" ;;
+esac
+EOF
+ln -s /bin/false "$WORK/curl"
+chmod +x "$WORK/coder"
+export PATH="$WORK:$PATH" CODER_URL=https://example.invalid CODER_SESSION_TOKEN=synthetic
+if bash "$TOOL" > "$OUT" && grep -q 'failed im Zeitfenster: 0' "$OUT"; then
+  pass "Coder-Klartext für eine leere Jobliste ergibt eine leere Diagnose"
+else
+  fail "Diagnose scheitert vor dem ersten Provisioner-Job"
+fi
+if EMPTY_MESSAGE='' bash "$TOOL" > "$OUT" 2>&1; then
+  fail "Ausgebliebene CLI-Antwort gilt als leere Jobliste"
+else
+  pass "Ausgebliebene CLI-Antwort bricht die Diagnose ab"
 fi
 exit "$FAIL"

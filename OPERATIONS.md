@@ -30,6 +30,7 @@ sudo env DOMAIN_CODER=coder.beispiel.de ACME_EMAIL=admin@beispiel.de ./setup-cod
 | `/opt/coder/.env`, `/opt/coder/oidc.env` | Geschützte Zugangsdaten (`root:root`, `600`); das Setup überschreibt vorhandene Werte nicht. |
 | `/opt/coder/versions.env`, `/opt/coder/.maintenance.lock` | Downgrade-Schutz und Wartungs-Lock |
 | `/opt/coder/backup.sh`, `reset-coder.sh`, `workspace-egress.sh`, `pull-workspace-images.sh` | Vom Setup installierte Skripte |
+| `/opt/coder/lib/` | Gemeinsame Prüfungen für `.env`, Compose-Volumes und OIDC |
 | `/etc/ssh/sshd_config.d/01-coder.conf`, `/etc/fail2ban/jail.d/10-coder-sshd.local`, `/etc/docker/daemon.json` | [Host-Härtung](SECURITY.md); fremde `daemon.json` bleibt erhalten. |
 | Cron, systemd und Logrotate | [Automatische Aufgaben](#9-automatische-aufgaben) |
 
@@ -88,8 +89,9 @@ sudo docker compose logs --tail=100 coder
 ```
 
 Compose wartet beim Start von Coder auf ein gesundes PostgreSQL.
-`stop` behält alle Volumes. `docker compose down --remove-orphans`
-entfernt Container und Netz; keine Volumes mit `-v` löschen.
+`stop` behält Netz und Volumes. `docker compose down --remove-orphans`
+entfernt Container und Netz. Danach das Setup aus dem Repo starten,
+damit Coder das neue Proxy-Subnetz übernimmt. Keine Volumes mit `-v` löschen.
 
 Caddy nach einer gezielten Konfigurationsänderung validieren und
 verbindungserhaltend neu laden:
@@ -143,9 +145,13 @@ ssh -N -L 127.0.0.1:3001:127.0.0.1:3001 BENUTZER@10.16.1.13
 ```
 
 Im Browser `http://127.0.0.1:3001`, Benutzer `admin`. Bei langsamen
-Workspace-Starts im Dashboard CPU-Drosselung je Container sowie iowait
-und I/O-Druck (PSI) prüfen. Coder hat sechs Provisioner-Daemons;
-parallele Terraform-Prozesse brauchen RAM.
+Starts „Provisioner: Warteschlange und Build-Dauer“ mit „Provisioner:
+laufende Jobs“ vergleichen. Steigt die Wartezeit, während alle sechs
+Daemons belegt sind, warten Builds auf einen freien Daemon. Dauern die
+Builds selbst lange, CPU-Drosselung, iowait und I/O-Druck (PSI) prüfen.
+Ohne messbaren Zähleranstieg im Fünf-Minuten-Fenster bleibt die jeweilige
+p95-Linie leer. „Arbeitsspeicher je Workspace“ zeigt den Verbrauch in
+Prozent des jeweiligen Containerlimits.
 
 Prometheus zeigt unter `http://127.0.0.1:9090/alerts` drei Regeln:
 Coder nicht erreichbar, Root-Partition unter 10 % frei, Backup älter
@@ -173,6 +179,11 @@ Versionsmarkierung und Stack-Start an. Vor `compose up` markiert es die
 Version, die schon migriert haben könnte. `versions.env` ist kein
 Gesundheitsnachweis. Ein Downgrade braucht einen geprüften Datenbankstand
 und [Restore-Plan](RESTORE.md#versionen-und-wiederholung).
+
+Setup und Reset erwarten das Compose-Projekt `coder`. Bei abweichenden
+Volume-Namen oder Labels zuerst `COMPOSE_PROJECT_NAME`, `COMPOSE_FILE`
+und `sudo docker volume ls` prüfen. Auch eine umbenannte Kopie mit
+denselben Compose-Labels stoppt den Lauf. Vor der Klärung nichts löschen.
 
 Caddy (`2.11`) und PostgreSQL (`18-alpine`) bekommen Patches beim Pull.
 Coder und die Monitoring-Images sind exakt gepinnt. PostgreSQL 18
@@ -215,6 +226,7 @@ sichern und die Container inventarisieren.
 Das Skript verlangt ein Terminal. Es bricht bei unlesbarer Inventur,
 fremden Containern oder fremder Belegung eines zu löschenden Volumes
 vor `compose down` ab. Nach erfolgreichem Backup verlangt es `RESET`.
+Danach prüft es Projekt, Container und Volume-Liste erneut.
 Bei fehlgeschlagenem Backup darf nur der Betreiber mit `--force` und
 `RESET-OHNE-BACKUP` löschen. `--force` übergeht die Inventur nicht.
 Danach im Repo `sudo ./setup-coder.sh` ausführen. Üben nur auf der
@@ -228,7 +240,11 @@ die Dateien `600`. Namenskollisionen erhalten einen Zähler-Suffix.
 `gzip -t` und der SQL-Header sind Pflicht; eine ungewöhnlich kleine
 Datei löst eine Warnung aus. Unter 500 MiB frei bricht der Lauf ab.
 Die Rotation behält alle Dumps der letzten 14 Tage und mindestens die
-sieben neuesten. `coder.env` ist eine separate aktuelle `.env`-Kopie.
+sieben neuesten. Erst nach einem geprüften Dump ersetzt das Skript
+`coder.env` durch eine geprüfte Kopie der `.env`. Fehlt die Datei, ist
+sie ein Link oder scheitert die Prüfung, bleibt der SQL-Dump erhalten.
+Der Lauf meldet einen Fehler, die letzte Kopie und der Zeitstempel im
+Monitoring bleiben erhalten. `.env` prüfen und das Backup wiederholen.
 
 `BackupStale` misst die letzte erfolgreiche lokale Sicherung. Ein Fehler
 beim Schreiben der Metrik macht einen geprüften Dump nicht ungültig.
@@ -389,9 +405,8 @@ Das Setup unterstützt genau einen IPv4-Pool in `10.0.0.0/8`,
 `192.168.0.0/16` oder `198.18.0.0/15` mit mindestens 128 Netzen. Der
 Bereich darf nicht im Schulnetz liegen. Docker nummeriert bestehende
 Netze bei einem Poolwechsel nicht um; auch die alten SSH-DENY-Regeln
-bleiben bestehen. Bei einer Neuinstallation kann das Compose-Netz im
-Workspace-Pool liegen; dann `CODER_PROXY_TRUSTED_ORIGINS` auf das
-Compose-Subnetz erweitern.
+bleiben bestehen. Das Setup liest das aktuelle Subnetz von `coder_default`
+für `CODER_PROXY_TRUSTED_ORIGINS` aus.
 
 Je Template zunächst einen Test-Workspace starten. Editor,
 Dateibrowser, Unterrichtscode und private App-Ports prüfen. Im
@@ -407,8 +422,8 @@ Einstellungen und bestehende Maven-Dateien bleiben erhalten. Siehe
 
 Bibliotheken kommen auf zwei Wegen: mit dem Image (Python derzeit nur
 Standardbibliothek, Java ein vorbereitetes Maven-Repository) oder zur
-Laufzeit über den Paket-Proxy. Er erlaubt ausschließlich PyPI und Maven
-Central, alles andere wird mit 403 abgewiesen; die Allowlist steht in
+Laufzeit über den Paket-Proxy. Er erlaubt HTTPS-Tunnel auf Port 443 zu
+PyPI und Maven Central. Andere Anfragen erhalten 403. Die Allowlist steht in
 `/etc/coder-package-proxy.conf`. Im Workspace zeigt `HTTP(S)_PROXY` auf
 `127.0.0.1:3128`, davor liegt ein Socat auf dem lesend eingebundenen
 `/run/coder-package-relay/proxy.sock`. Maven bekommt die Proxy-Werte über

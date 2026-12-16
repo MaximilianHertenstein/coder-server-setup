@@ -135,6 +135,57 @@ else
   fail "Backup-Dateinamen kollidieren bei identischer Uhrzeit"
 fi
 
+# Ganzes Backup mit lokalem Ziel und synthetischem pg_dump.
+mkdir "$WORK/lib" "$WORK/node-textfile"
+cp "$REPO_ROOT/scripts/lib/coder-env.sh" "$WORK/lib/"
+sed 's|/opt/coder|.|g' "$BACKUP" > "$WORK/backup.sh"
+run_backup() {
+  CODER_MAINTENANCE_LOCK_HELD=1 bash -c '
+    cd "$1" || exit 1
+    logger() { :; }
+    df() { echo 999999999; }
+    result=$2
+    docker() { cat big.sql; return "$result"; }
+    source ./backup.sh
+  ' _ "$WORK" "$1" > "$WORK/backup.log" 2>&1
+}
+echo 'vorher' > "$WORK/backups/coder.env"
+echo 'vorher' > "$WORK/node-textfile/coder_backup.prom"
+printf 'POSTGRES_PASSWORD=abcdef\nGRAFANA_ADMIN_PASSWORD=synthetisch\n' > "$WORK/good"
+cp "$WORK/good" "$WORK/.env"
+if ! run_backup 42 && grep -qx vorher "$WORK/backups/coder.env" &&
+    grep -qx vorher "$WORK/node-textfile/coder_backup.prom"; then
+  pass "pg_dump-Fehler erhält die alte Zugangskopie und Erfolgsmetrik"
+else
+  fail "pg_dump-Fehler überschreibt die letzte Sicherung"
+fi
+for bad in fehlend leer doppelt symlink; do
+  rm -f "$WORK/.env"
+  case "$bad" in
+    leer) : > "$WORK/.env" ;;
+    doppelt) cat "$WORK/good" "$WORK/good" > "$WORK/.env" ;;
+    symlink) ln -s good "$WORK/.env" ;;
+  esac
+  before=$(find "$WORK/backups" -name '*.sql.gz' | wc -l)
+  if ! run_backup 0 && grep -q 'SQL-Dump gesichert' "$WORK/backup.log" &&
+      [ "$(find "$WORK/backups" -name '*.sql.gz' | wc -l)" -eq "$((before + 1))" ] &&
+      [ -z "$(find "$WORK/backups" -name '*.tmp.*')" ] &&
+      grep -qx vorher "$WORK/backups/coder.env" && grep -qx vorher "$WORK/node-textfile/coder_backup.prom"; then
+    pass ".env $bad: Dump bleibt erhalten, kein Erfolg und kein Überschreiben der letzten Kopie"
+  else
+    fail ".env $bad: Backup behandelt ungültige Quelle falsch"
+  fi
+done
+rm "$WORK/.env"
+cp "$WORK/good" "$WORK/.env"
+if run_backup 0 && cmp -s "$WORK/good" "$WORK/backups/coder.env" &&
+    [ "$(stat -c %a "$WORK/backups/coder.env")" = 600 ] &&
+    grep -q '^coder_backup_last_success_timestamp_seconds [0-9]' "$WORK/node-textfile/coder_backup.prom"; then
+  pass "vollständiges Backup erneuert Zugangskopie mit Modus 600 und Erfolgsmetrik"
+else
+  fail "vollständiges Backup fehlgeschlagen"
+fi
+
 if [ "${FAIL}" -eq 0 ]; then
   echo "T-071b: ALLE PRUEFUNGEN BESTANDEN"
 else

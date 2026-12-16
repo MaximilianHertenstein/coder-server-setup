@@ -21,26 +21,6 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
 # ---------- STATIK ----------
-if grep -qF -- 'Fehler: /opt/coder/.env: POSTGRES_PASSWORD ist nicht-hex.' "${SETUP}" \
-  && grep -qF -- 'Reparatur: siehe TROUBLESHOOTING.md (A4), danach Setup erneut.' "${SETUP}"; then
-  pass "Setup-Gate Ersatztext woertlich (fail-closed + A4-Verweis)"
-else
-  fail "Setup-Gate Ersatztext fehlt/abweichend"
-fi
-
-if grep -qF -- 'Sonderzeichen/Quotes brechen Reset/URL' "${SETUP}"; then
-  fail "alter Setup-Gate-Text noch vorhanden"
-else
-  pass "alter Setup-Gate-Text entfernt"
-fi
-
-if grep -qF -- 'Vollstaendigkeits-Check' "${SETUP}" \
-  || grep -qF -- "grep -qE '^POSTGRES_PASSWORD=[^[:space:]]+' /opt/coder/.env" "${SETUP}"; then
-  pass "Setup-Elif prueft beide Passwort-Schluessele (Tausch kann .env nie leeren)"
-else
-  fail "Setup-Vollstaendigkeits-Check fehlt"
-fi
-
 if grep -vE '^[[:space:]]*#' "${SETUP}" "${REPO_ROOT}"/scripts/*.sh 2>/dev/null | grep -qF -- 'docker exec -e'; then
   fail "docker exec -e als Kommando vorhanden (inspect-Leak)"
 else
@@ -57,12 +37,6 @@ if grep -qF -- '- "${DOCKER_GID}"' "${SETUP}" && ! grep -qF -- '- "\${DOCKER_GID
   pass "Compose group_add traegt die GID als Literal (kein .env-Umweg)"
 else
   fail "Compose group_add nutzt nicht das GID-Literal"
-fi
-
-if grep -qF -- 'Fehler: .env-Wert enthält Newline/NUL – wird nicht still getrimmt.' "${SETUP}"; then
-  pass "Newline/NUL-Guard woertlich vorhanden"
-else
-  fail "Newline/NUL-Guard fehlt/abweichend"
 fi
 
 if grep -q 'read -rs -p "Erstkonto' "${SETUP}"; then
@@ -83,95 +57,72 @@ else
   fail "HUMAN_USERS=1 nach der Anlage fehlt (case meldet falsch 'Noch kein Konto')"
 fi
 
-# ---------- VERHALTEN (Gate-Logik = Produktionsausdruecke auf Fixture-.env) ----------
-setup_gate_green() { # 0 = GRUEN (POSTGRES hex; Grafana-Wert egal)
-  grep -qE '^POSTGRES_PASSWORD=[0-9a-f]+$' "$1"
+# Den echten Setup-Block in einem leeren Arbeitsverzeichnis ausführen.
+awk '/^unset POSTGRES_PASSWORD /{f=1} /^# ---- IServ-OIDC/{exit} f' "$SETUP" \
+  | sed 's|/opt/coder/|./|g' > "$WORK/env.sh"
+[ -s "$WORK/env.sh" ] || exit 1
+run_env() {
+  POSTGRES_PASSWORD=exportiert GRAFANA_ADMIN_PASSWORD=exportiert bash -euo pipefail -c '
+    cd "$1"
+    scenario=$2
+    source "$3/compose-volumes.sh"
+    source "$3/coder-env.sh"
+    docker() {
+      case "$scenario" in
+        error) return 42 ;;
+        existing) printf "coder_postgres_data\tcoder\tpostgres_data\n" ;;
+        copy) printf "kopie\tcoder\tpostgres_data\n" ;;
+        fresh) return 0 ;;
+      esac
+    }
+    chown() { :; }
+    source ./env.sh
+    ! env | grep -Eq "^(POSTGRES_PASSWORD|GRAFANA_ADMIN_PASSWORD)="
+  ' _ "$WORK" "${1:-error}" "$REPO_ROOT/scripts/lib" > "$WORK/env.log" 2>&1
 }
-setup_complete() { # 0 = beide Schluessel da (Elif-Zweig)
-  grep -qE '^POSTGRES_PASSWORD=[^[:space:]]+' "$1" \
-    && grep -qE '^GRAFANA_ADMIN_PASSWORD=[^[:space:]]+' "$1"
-}
-newline_guard_clean() { # 0 = sauber, 1 = schlaegt an (Produktionsausdruck)
-  ! { [ "$(LC_ALL=C tr -d -c '\000' < "$1" | wc -c)" -ne 0 ] || grep -qvE '^[A-Za-z_][A-Za-z0-9_]*=|^#|^$' "$1"; }
-}
-
-FIXT="${WORK}/fixtures.txt"
-printf '%s\n' 'Legacy$Pass!23' 'a b' 'a"b' "a'b" 'a$b' 'a`b' '-lead-dash9' > "${FIXT}"
-NEWHEX="0123456789abcdef0123456789abcdef0123456789abcdef"
-GFHEX="abcdef0123456789abcdef0123456789"
-
-while IFS= read -r V; do
-  ENV="${WORK}/env-legacy"
-  printf 'POSTGRES_PASSWORD=%s\nGRAFANA_ADMIN_PASSWORD=%s\n' "${V}" "${GFHEX}" > "${ENV}"
-  TAG="Legacy-Wert [${V}]"
-  if setup_gate_green "${ENV}"; then fail "${TAG}: Setup-Gate GRUEN (muss ROT)"; else pass "${TAG}: Setup-Gate ROT (fail-closed)"; fi
-  if setup_complete "${ENV}"; then pass "${TAG}: Vollstaendigkeits-Check gruen (beide Schluessel da)"; else fail "${TAG}: Vollstaendigkeits-Check ohne beide Schluessel"; fi
-  if newline_guard_clean "${ENV}"; then pass "${TAG}: Newline/NUL-Guard still"; else fail "${TAG}: Guard feuert faelschlich"; fi
-  if printf '%s\n' "${V}" | grep -F -q -- "${V}"; then pass "${TAG}: Leak-Grep mit -- + -F findet Vollwert"; else fail "${TAG}: Leak-Grep-Mechanik defekt"; fi
-done < "${FIXT}"
-
-# Genau ein gruener Weg ueber hex: migrierte Hex-.env -> Gate GRUEN.
-ENV_NEW="${WORK}/env-new"
-printf 'POSTGRES_PASSWORD=%s\nGRAFANA_ADMIN_PASSWORD=%s\n' "${NEWHEX}" "${GFHEX}" > "${ENV_NEW}"
-if setup_gate_green "${ENV_NEW}" && setup_complete "${ENV_NEW}" && newline_guard_clean "${ENV_NEW}"; then
-  pass "migrierte Hex-.env: Gate GRUEN + vollstaendig"
-else
-  fail "migrierte Hex-.env: Gate nicht GRUEN"
-fi
-
-# Hexes POSTGRES + beliebiges (nicht-hexes) Grafana-Passwort -> GRUEN.
-# B2-003-Revidierung: Hex-Zwang nur noch fuer die Postgres-Connection-URL.
-ENV_GFNEW="${WORK}/env-grafana-frei"
-printf 'POSTGRES_PASSWORD=%s\nGRAFANA_ADMIN_PASSWORD=%s\n' "${NEWHEX}" 'Mein-Grafana-Pass! 42' > "${ENV_GFNEW}"
-if setup_gate_green "${ENV_GFNEW}" && setup_complete "${ENV_GFNEW}" && newline_guard_clean "${ENV_GFNEW}"; then
-  pass "Grafana-Passwort darf vom Hex-Zwang abweichen (nur POSTGRES ist zwingend)"
-else
-  fail "nicht-hexes Grafana-Passwort wird zu Unrecht abgelehnt"
-fi
-
-# Nicht-hexes POSTGRES auch bei hexem Grafana -> ROT (Gate-Logik trennt sauber).
-ENV_PGROT="${WORK}/env-postgres-rot"
-printf 'POSTGRES_PASSWORD=%s\nGRAFANA_ADMIN_PASSWORD=%s\n' 'Legacy$Pass!23' "${GFHEX}" > "${ENV_PGROT}"
-if setup_gate_green "${ENV_PGROT}"; then
-  fail "nicht-hexes POSTGRES mit hexem Grafana: Gate GRUEN (muss ROT)"
-else
-  pass "nicht-hexes POSTGRES mit hexem Grafana: Gate ROT"
-fi
-
-# Alte .env-Gestalt (mit DOCKER_GID-Zeile) bleibt weiterhin bedienbar.
-ENV_ALT="${WORK}/env-alt"
-printf 'POSTGRES_PASSWORD=%s\nGRAFANA_ADMIN_PASSWORD=%s\nDOCKER_GID=999\n' "${NEWHEX}" "${GFHEX}" > "${ENV_ALT}"
-if setup_gate_green "${ENV_ALT}" && setup_complete "${ENV_ALT}"; then
-  pass "alte .env mit DOCKER_GID-Zeile: Gate weiterhin gruen"
-else
-  fail "alte .env mit DOCKER_GID-Zeile wird abgelehnt"
-fi
-
-# Negativ: Newline im Wert -> Guard feuert, kein stilles Trimmen.
-ENV_NL="${WORK}/env-newline"
-printf 'POSTGRES_PASSWORD=%s\n%s\nGRAFANA_ADMIN_PASSWORD=%s\n' "abc" "def" "${GFHEX}" > "${ENV_NL}"
-if newline_guard_clean "${ENV_NL}"; then
-  fail "Newline-Wert passiert Guard (stilles Trimmen moeglich)"
-else
-  pass "Newline-Wert -> Guard ROT mit Reparaturtext"
-fi
-
-# Negativ: NUL im Wert -> Guard feuert.
-ENV_NUL="${WORK}/env-nul"
-if command -v python3 >/dev/null 2>&1; then
-  python3 -c "open('${ENV_NUL}','wb').write(b'POSTGRES_PASSWORD=ab\x00cd\nGRAFANA_ADMIN_PASSWORD=${GFHEX}\n')"
-elif [ -x /usr/bin/printf ] && /usr/bin/printf 'a\x00b' | LC_ALL=C tr -d -c '\000' | grep -q .; then
-  { /usr/bin/printf 'POSTGRES_PASSWORD=ab\x00cd\nGRAFANA_ADMIN_PASSWORD=%s\n' "${GFHEX}"; } > "${ENV_NUL}"
-else
-  fail "kein NUL-faehiger Writer (python3//usr/bin/printf)"; ENV_NUL=""
-fi
-if [ -n "${ENV_NUL}" ]; then
-  if newline_guard_clean "${ENV_NUL}"; then
-    fail "NUL-Wert passiert Guard"
+for scenario in error existing copy; do
+  if run_env "$scenario" || [ -e "$WORK/.env" ]; then
+    fail "$scenario: trotz unklarer oder bestehender DB neue Passwörter angelegt"
   else
-    pass "NUL-Wert -> Guard ROT mit Reparaturtext"
+    pass "$scenario: ohne .env keine neuen Passwörter für mögliche Bestandsdaten"
   fi
+done
+run_env fresh
+cp "$WORK/.env" "$WORK/original"
+chmod 644 "$WORK/.env"
+if run_env && cmp -s "$WORK/original" "$WORK/.env" && [ "$(stat -c %a "$WORK/.env")" = 600 ]; then
+  pass "Erstlauf und Wiederholung: Inhalt bleibt erhalten, Modus 600, keine exportierten Overrides"
+else
+  fail "Fehler bei der Wiederholung des .env-Blocks"
 fi
+printf 'POSTGRES_PASSWORD=abcdef\nGRAFANA_ADMIN_PASSWORD=Grafana! 42\nDOCKER_GID=999\n' > "$WORK/.env"
+run_env && pass "freies Grafana-Passwort und alte DOCKER_GID zulässig" || fail "gültige .env abgelehnt"
+reject_env() {
+  if run_env || ! grep -qF "$2" "$WORK/env.log"; then
+    fail "$1: falsche oder fehlende Ablehnung"
+  else
+    pass "$1: .env abgelehnt"
+  fi
+}
+for V in 'Legacy$Pass!23' 'a b' 'a"b' "a'b" 'a$b' 'a`b' '-lead-dash9'; do
+  printf 'POSTGRES_PASSWORD=%s\nGRAFANA_ADMIN_PASSWORD=test\n' "$V" > "$WORK/.env"
+  reject_env "Postgres mit Sonderzeichen" "nicht-hex. Reparatur: siehe TROUBLESHOOTING.md (A4)"
+  if grep -Fq -- "$V" "$WORK/env.log"; then fail "Passwort in der Fehlermeldung"; fi
+done
+for V in 'abc\ndef' 'abc\000def'; do
+  printf 'POSTGRES_PASSWORD=%b\nGRAFANA_ADMIN_PASSWORD=test\n' "$V" > "$WORK/.env"
+  reject_env "Mehrzeilig oder NUL" "Newline/NUL"
+done
+for key in POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD; do
+  grep -v "^$key=" "$WORK/original" > "$WORK/.env"
+  reject_env "$key fehlt" "$key fehlt"
+  printf '%s=\n' "$key" >> "$WORK/.env"
+  reject_env "$key leer" "$key fehlt"
+  grep "^$key=" "$WORK/original" >> "$WORK/.env"
+  reject_env "$key doppelt" "doppelt"
+done
+ln -sf original "$WORK/.env"
+reject_env "Symlink" "reguläre Datei"
 
 # ---------- LIVE (Produktionszeilen, Docker stubbed: argv + stdin) ----------
 # Extraktion: Zeilenbereich vom Zuweisungs-Anfang bis 2>&1); then – "if " (auch
@@ -207,6 +158,7 @@ check_argv_clean() {
   pass "${tag}: docker-argv secret-frei"
 }
 
+GFHEX="abcdef0123456789abcdef0123456789"
 run_stmt <(printf '%s\n' "${STMT_FIRST}") "firstuser" "${GFHEX}"
 check_argv_clean "firstuser" "${GFHEX}" "${GFHEX:0:8}"
 grep -F -q -- "${GFHEX}" "${WORK}/firstuser.stdin" && pass "Erstkonto-Passwort geht per stdin" || fail "Erstkonto-Passwort fehlt in stdin"

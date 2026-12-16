@@ -137,13 +137,14 @@ awk '/^PG_VOLUME_NEW=true$/{f=1} f&&/^# A2\/C4: Reload/{exit} f{print}' "$SETUP"
 printf 'CODER_VERSION=v2.37.1\n' > "$WORK/versions.env"
 VERSIONS_FILE="$WORK/versions.env" CODER_VERSION=v2.38.11 bash -c '
   set -euo pipefail
+  source "$2"
   write_managed() { cat > "$1"; }
   docker() {
     if [ "$1 $2" = "volume ls" ]; then return 42; fi
     printf "unerwarteter Docker-Aufruf\n"
   }
   source "$1"
-' _ "$WORK/start-with-inventory.sh" > "$WORK/inventory.out" 2>&1 && rc=0 || rc=$?
+' _ "$WORK/start-with-inventory.sh" "$REPO_ROOT/scripts/lib/compose-volumes.sh" > "$WORK/inventory.out" 2>&1 && rc=0 || rc=$?
 if [ "$rc" -eq 1 ] && grep -q 'DB-Volume nicht prüfbar' "$WORK/inventory.out" \
     && ! grep -q 'unerwarteter Docker-Aufruf' "$WORK/inventory.out" \
     && grep -qx 'CODER_VERSION=v2.37.1' "$WORK/versions.env"; then

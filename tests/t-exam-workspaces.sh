@@ -85,16 +85,18 @@ case "$url" in
   */api/v2/users/me) printf '{"username":"%s"}\n' "${SELF:-maximilian}" ;;
   */api/v2/workspaces\?*)
     [ "${WORKSPACES_DOWN:-0}" = 0 ] || exit 22
+    if [ "${EMPTY_PAGE:-}" = workspaces ]; then echo '{"count":1,"workspaces":[]}'; exit; fi
     cat "${FIXTURE}/workspaces.json"
     ;;
   */api/v2/workspaces/*/builds) echo '{"id":"cccccccc-0000-0000-0000-000000000001"}' ;;
   */api/v2/audit*)
     [ "${AUDIT_DOWN:-0}" = 0 ] || exit 22
+    if [ "${EMPTY_PAGE:-}" = audit ]; then echo '{"count":1,"audit_logs":[]}'; exit; fi
     if [ "${AUDIT_RETRY:-0}" = 0 ]; then
       cat "${FIXTURE}/audit.json"
     elif [[ "$*" == *offset=0* ]]; then
       jq '{count: 2, audit_logs: [.audit_logs[0]]}' "${FIXTURE}/audit.json"
-    elif [ "$(grep -c 'offset=1' "${CALLS}")" -eq 1 ]; then
+    elif [ "$(grep -c 'offset=1' "${CALLS}" || true)" -eq 1 ]; then
       exit 22
     else
       jq '{count: 2, audit_logs: [.audit_logs[1]]}' "${FIXTURE}/audit.json"
@@ -210,6 +212,14 @@ WORKSPACES_DOWN=1 run_tool watch --once --baseline "${WORK}/old2.tsv" > "${OUT}"
 [ "${RC}" -eq 2 ] && grep -q 'Workspace-Status nicht abrufbar' "${OUT}" \
   && pass "watch --once meldet Status-Ausfall mit Exit 2" \
   || fail "Status-Ausfall: rc=${RC}"
+
+for page in audit workspaces; do
+  RC=0
+  EMPTY_PAGE="$page" run_tool watch --once --baseline "$WORK/old2.tsv" --since 2026-12-08T08:06:00Z \
+    > "$OUT" 2>&1 || RC=$?
+  [ "$RC" -eq 2 ] && pass "$page: leere Seite trotz ausstehender Treffer meldet Abfragefehler" \
+    || fail "$page: unvollständiges Ergebnis wurde akzeptiert"
+done
 
 : > "${WORK}/calls"
 RC=0

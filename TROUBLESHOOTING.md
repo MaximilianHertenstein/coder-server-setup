@@ -19,7 +19,7 @@ sudo docker compose config --quiet
 |---|---|
 | **A1** Docker-GPG-Fingerprint unerwartet | `sudo gpg --show-keys --with-fingerprint /etc/apt/keyrings/docker.gpg`. Nur nach Abgleich mit der [Docker-Quelle](https://docs.docker.com/engine/install/debian/) einen neuen Pin übernehmen. |
 | **A2** `docker info` antwortet nicht | `systemctl status docker`, `sudo journalctl -u docker -n 50`, freier Platz. Docker erst nach Klärung starten. |
-| **A3** `.env` unvollständig | Fehlende Schlüssel aus einer sicheren Kopie ergänzen, vorhandene Werte behalten. Rechte mit `stat` prüfen. Bei Totalverlust [Restore Pfad B](RESTORE.md#pfad-b--dump-ohne-env). |
+| **A3** `.env` unvollständig oder doppelte Einträge | Beide Passwortschlüssel müssen genau einmal vorkommen. Werte mit einer sicheren Kopie abgleichen und fehlende ergänzen. Bei Totalverlust [Restore Pfad B](RESTORE.md#pfad-b--dump-ohne-env). |
 | **A5** Newline/NUL im `.env`-Wert | Datei lokal mit `sudoedit` korrigieren. Schlüsselzeilen wiederherstellen und Secret-Werte nicht ausgeben oder still trimmen. |
 | **A6** Fremder Listener | `ss -tlnp`, `ss -ulnp`, `sudo docker ps`. Dienst identifizieren und gezielt umziehen oder stoppen. |
 | **A7** SSH-Firewall-Preflight | `sudo sshd -T`, `sudo ufw status numbered`. SSH-Konfiguration bzw. UFW reparieren. Ein anderer SSH-Port als 22 ist erlaubt; es gibt keinen Bypass. |

@@ -40,8 +40,10 @@ Vor dem Abmelden eine neue Schlüssel-Sitzung öffnen. Falls sie scheitert,
 ## 2. Zugangsdaten
 
 `/opt/coder/.env` und `/opt/coder/oidc.env`: `root:root`, `600`.
-Das Setup bricht bei unvollständiger `.env` ab. `POSTGRES_PASSWORD`
-muss hexadezimal sein; Grafanas Passwort ist frei wählbar.
+Das Setup verlangt beide Passwörter genau einmal in einer regulären
+`.env` und korrigiert die Dateirechte. Es ignoriert gleichnamige
+Umgebungsvariablen. `POSTGRES_PASSWORD` muss hexadezimal sein;
+Grafanas Passwort ist frei wählbar.
 Passwörter, Tokens, private Schlüssel, Dumps und Klassen-PDFs gehören
 außerhalb von Git und in keine teilbaren Logs oder Tickets.
 
@@ -151,11 +153,11 @@ und Grafana (`3001`) laufen auf Loopback. node-exporter hat das Host-PID-
 Namespace und lesende Host-Mounts, aber kein Host-Netz; seine
 Netzwerkzähler bilden den Container-Namespace ab.
 
-Hinter Caddy sieht Coder dessen Container-IP. Das Compose-Netz
-(`172.16.0.0/12`) ist als Proxy-Quelle vertraut; dort laufen nur die
-Stack-Dienste. Workspace-Pools werden vom Setup außerhalb dieses
-Bereichs erzwungen, damit Workspaces keine `X-Forwarded-For`-Quelle
-werden. Ein kompromittierter Compose-Dienst könnte die Kopfzeile
+Hinter Caddy sieht Coder dessen Container-IP. Für `X-Forwarded-For`
+vertraut Coder nur Loopback und dem IPv4-Subnetz von `coder_default`.
+Das Setup prüft die Compose-Labels und übernimmt das konkrete Subnetz,
+auch wenn Docker es aus dem Workspace-Pool zugeteilt hat. In diesem Netz
+laufen nur Stack-Dienste. Ein kompromittierter Compose-Dienst könnte die Kopfzeile
 weiterhin fälschen; wer diese Restgrenze schließen will, gibt Caddy
 eine feste IP und setzt `CODER_PROXY_TRUSTED_ORIGINS` auf genau diese
 `/32`.
@@ -165,7 +167,7 @@ eine feste IP und setzt `CODER_PROXY_TRUSTED_ORIGINS` auf genau diese
 | Entscheidung | Regel |
 |---|---|
 | D-Agenten | Hetzner für Tests; beauftragter Zugriff auf Produktion per [Coder-CLI](AGENTEN.md#33-ci-und-coder-cli). Reguläre Releases über CI. |
-| D-Pakete | Workspaces installieren Pakete nur über den lokalen Allowlist-Proxy (`/run/coder-package-relay` → Squid `127.0.0.1:3128`). Erlaubt sind PyPI und Maven Central; alles andere wird abgewiesen. Kein allgemeines Internet, kein Cache für CONNECT-Tunnel. |
+| D-Pakete | Der lokale Proxy (`/run/coder-package-relay` → Squid `127.0.0.1:3128`) erlaubt nur CONNECT auf Port 443 zu `pypi.org`, `files.pythonhosted.org`, `repo.maven.apache.org` und `repo1.maven.org`. Squid prüft den Zielnamen, nicht den Inhalt des Tunnels. |
 | D-KI | KI-Coding-Agenten sind in allen Schul-Workspaces dauerhaft untersagt. `CODER_AI_GATEWAY_ENABLED=false` und `CODER_AI_GATEWAY_ALLOW_BYOK=false` sperren Coder Agents und eigene Schlüssel serverseitig ([Abschalten](OPERATIONS.md#14-ki-gateway-abschalten-und-prüfen)). Netzisolation und Allowlist-Proxy sperren Cloud-Dienste. PyPI erlaubt die Installation von KI-SDKs; ohne erreichbare API bleiben sie funktionslos. Der verwaltete Editor verwendet vorinstallierte Erweiterungen. Lokal ausführbare Modelle bleiben möglich und sind ohne Modell-Hub unpraktisch. KI auf privaten Geräten liegt außerhalb dieser Kontrolle. Bei [Klassenarbeiten](OPERATIONS.md#12-klassenarbeiten-ohne-ki) auch den Prüfungsrechner und die Ausführungswege absichern. |
 | D-OIDC | [IServ](OPERATIONS.md#3-iserv-oidc) mit E-Mail-Verifikation und lokaler Passwort-Anmeldung. |
 | D-Offsite | [Backups](OPERATIONS.md#8-backup) separat vom Host und verschlüsselt ablegen; Umsetzung offen. |

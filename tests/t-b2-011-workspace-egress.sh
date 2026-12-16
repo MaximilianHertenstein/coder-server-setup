@@ -57,7 +57,7 @@ case "${cmd}" in
     printf '%s\n' "-N ${chain}"
     while IFS= read -r rule; do
       [ -n "${rule}" ] || continue
-      printf '%s\n' "-A ${chain} ${rule}"
+      printf '%s\n' "-A ${chain} ${rule/-p tcp --dport/-p tcp -m tcp --dport}"
     done < "${st}/${chain}"
     ;;
   -C)
@@ -206,7 +206,13 @@ run_script > "${WORK}/out5.txt" 2>&1 || RC=$?
 # --- OIDC-Ausnahme fuer den internen Issuer --------------------------------
 ST_OIDC="${WORK}/state-oidc"
 mkdir -p "${ST_OIDC}"
-printf 'OIDC_ENABLED=true\nOIDC_INTERNAL_HOST=10.0.0.1\n' > "${WORK}/oidc-exception.env"
+cat > "${WORK}/oidc-exception.env" <<'EOF'
+OIDC_ENABLED=true
+OIDC_INTERNAL_HOST=10.0.0.1
+CODER_OIDC_ISSUER_URL=https://example.invalid
+CODER_OIDC_CLIENT_ID=test
+CODER_OIDC_CLIENT_SECRET=test
+EOF
 RC=0
 run_script "${WORK}/oidc-exception.env" "${ST_OIDC}" > "${WORK}/out6.txt" 2>&1 || RC=$?
 [ "${RC}" -eq 0 ] && pass "OIDC-Ausnahme: rc 0" || fail "OIDC-Ausnahme: rc=${RC} ($(cat "${WORK}/out6.txt"))"
@@ -235,7 +241,7 @@ if [ "${RC}" -eq 0 ] && [ "$(grep -c '^-I DOCKER-USER' "${CALLS}" || true)" -eq 
 else
   fail "OIDC-Ausnahme: -I beim zweiten Lauf oder rc=${RC}"
 fi
-printf 'OIDC_ENABLED=true\nOIDC_INTERNAL_HOST=10.0.0.2\n' > "${WORK}/oidc-moved.env"
+sed 's/10\.0\.0\.1/10.0.0.2/' "${WORK}/oidc-exception.env" > "${WORK}/oidc-moved.env"
 RC=0
 run_script "${WORK}/oidc-moved.env" "${ST_OIDC}" > "${WORK}/out7b.txt" 2>&1 || RC=$?
 OIDC_MOVED="$(cat "${ST_OIDC}/DOCKER-USER" 2>/dev/null || true)"
@@ -255,6 +261,18 @@ if [ "${RC}" -eq 0 ] && [ "$(grep -c . "${ST_OIDC}/DOCKER-USER" 2>/dev/null || t
   pass "OIDC_ENABLED=false entfernt die Ausnahme"
 else
   fail "OIDC_ENABLED=false: rc=${RC}, Regeln=$(grep -c . "${ST_OIDC}/DOCKER-USER" 2>/dev/null || true)"
+fi
+
+cat > "${WORK}/oidc-auto.env" <<'EOF'
+OIDC_ENABLED=auto
+OIDC_INTERNAL_HOST=10.0.0.1
+CODER_OIDC_CLIENT_ID=''
+CODER_OIDC_CLIENT_SECRET=''
+EOF
+if run_script "${WORK}/oidc-auto.env" "${ST_OIDC}" && [ "$(wc -l < "${ST_OIDC}/DOCKER-USER")" -eq 3 ]; then
+  pass "auto mit leeren, zitierten Zugangsdaten öffnet keine Ausnahme"
+else
+  fail "auto ohne Zugangsdaten: unerwartete Ausnahme"
 fi
 
 ST_BAD="${WORK}/state-bad"

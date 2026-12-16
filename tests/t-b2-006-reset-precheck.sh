@@ -137,14 +137,45 @@ fi
 
 # --- 4. Bestandsschutz: Leer-Guard, Allowlist, --force, TTY-Guard -----------
 for token in \
-  'postgres_data|grafana_data|prometheus_data) ;;' \
+  'VOLUMES_TO_DELETE=$(coder_data_volumes)' \
   'RESET-OHNE-BACKUP' \
   'stdin ist kein Terminal' \
-  'docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT}"'; do
+  'check_coder_project'; do
   if grep -qF -- "${token}" "${WORK}/reset-coder.sh"; then
     pass "Bestandsschutz vorhanden: ${token}"
   else
     fail "Bestandsschutz fehlt: ${token}"
+  fi
+done
+
+# Das gemeinsame Inventar darf weder Kopien löschen noch Bestandsdaten übersehen.
+# shellcheck source=scripts/lib/compose-volumes.sh
+. "$REPO_ROOT/scripts/lib/compose-volumes.sh"
+docker() { printf '%s\n' "$inventory"; }
+inventory=$'coder_postgres_data\tcoder\tpostgres_data\ncoder_grafana_data\tcoder\tgrafana_data\ncoder_prometheus_data\tcoder\tprometheus_data'
+inventory+=$'\ncoder_caddy_data\tcoder\tcaddy_data\nother_postgres_data\tother\tpostgres_data\nworkspace\t\t'
+if [ "$(coder_data_volumes)" = $'coder_grafana_data\ncoder_postgres_data\ncoder_prometheus_data' ]; then
+  pass "nur die drei eigenen Daten-Volumes, ohne Caddy, fremde Projekte oder Workspaces"
+else
+  fail "Reset wählt falsche Volumes aus"
+fi
+for inventory in $'coder_postgres_data\t\t' $'coder_postgres_data\tother\tpostgres_data' \
+    $'coder_postgres_data\tcoder\tgrafana_data' "$inventory"$'\nkopie\tcoder\tpostgres_data'; do
+  if coder_data_volumes > /dev/null 2>&1; then
+    fail "widersprüchliche Volume-Namen oder Labels akzeptiert"
+  else
+    pass "widersprüchliche Volume-Namen oder Labels abgewiesen"
+  fi
+done
+config='{"name":"coder","volumes":{"postgres_data":{"name":"coder_postgres_data"},"grafana_data":{"name":"coder_grafana_data"},"prometheus_data":{"name":"coder_prometheus_data"}}}'
+inventory=$config
+check_coder_project && pass "reguläres Compose-Projekt akzeptiert" || fail "reguläres Projekt abgewiesen"
+for override in '.name = "fremd"' '.volumes.postgres_data.name = "anders"' '.volumes.grafana_data.external = true'; do
+  inventory=$(jq "$override" <<< "$config")
+  if check_coder_project 2>/dev/null; then
+    fail "abweichende Compose-Konfiguration akzeptiert: $override"
+  else
+    pass "abweichende Compose-Konfiguration abgewiesen: $override"
   fi
 done
 
@@ -236,7 +267,7 @@ else
 fi
 
 # Fehler des Docker-Daemons dürfen nicht als leeres Inventar durchgehen.
-awk '/^FOREIGN_LIST=/{f=1} f&&/^echo "WARNUNG:/{exit} f{print}' "${WORK}/reset-coder.sh" > "${WORK}/inventory.sh"
+awk '/^check_containers\(\)/{f=1} f{print} f&&/^check_containers$/{exit}' "${WORK}/reset-coder.sh" > "${WORK}/inventory.sh"
 awk '/^while IFS= read -r VOL_NAME; do/{f=1} f{print} f&&/^done <<</{exit}' "${WORK}/reset-coder.sh" > "${WORK}/users.sh"
 for probe in inventory users; do
   if bash -c '

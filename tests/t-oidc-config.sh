@@ -230,6 +230,7 @@ NODE_EXPORTER_VERSION=v1.13.1
 CADVISOR_VERSION=v0.61.1
 DOMAIN_CODER=coder.example.test
 DOCKER_GID=999
+COMPOSE_SUBNET=198.18.5.0/24
 OIDC_ACTIVE=${active}
 OIDC_ENV_FILE="${dir}/oidc.env"
 OIDC_COMPOSE_BLOCK=\$(oidc_compose_block "\$OIDC_ENV_FILE")
@@ -296,6 +297,12 @@ if command -v docker > /dev/null 2>&1 && docker compose version > /dev/null 2>&1
     docker compose -f compose.yml config --format json 2>/dev/null )
   ON_JSON=$( cd "$ON_DIR" && POSTGRES_PASSWORD=test GRAFANA_ADMIN_PASSWORD=test \
     docker compose -f compose.yml config --format json 2>/dev/null )
+
+  if jq -e '.services.coder.environment.CODER_PROXY_TRUSTED_ORIGINS == "198.18.5.0/24,127.0.0.1/8"' <<< "$ON_JSON" >/dev/null; then
+    pass "Proxy-Vertrauen gilt nur für das konkrete Compose-Subnetz und Loopback"
+  else
+    fail "Proxy-Vertrauen stimmt nicht mit dem Compose-Subnetz überein"
+  fi
 
   if printf '%s\n' "$OFF_JSON" "$ON_JSON" | jq -se \
       'length == 2 and all(.[]; .services.coder.environment.CODER_AI_GATEWAY_ENABLED == "false"

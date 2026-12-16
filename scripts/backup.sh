@@ -82,20 +82,6 @@ else
   exit 1
 fi
 
-# .env-Kopie (alle Passwörter) mit ins Backup-Verzeichnis: ohne sie wäre nur
-# Pfad B (Neuaufbau mit neuen Passwörtern) möglich. Atomar ersetzt, 600 im
-# 700er Verzeichnis – geschützter als die Original-.env im 755er /opt/coder.
-# Kein Zeitstempel im Namen: der aktuelle Stand reicht, Rotation entfällt.
-# Erst NACH dem Platz-Check: bei voller Platte soll die klare Mindestplatz-
-# Meldung mit logger-Zeile kommen, nicht ein stiller install-Abbruch unter
-# set -e.
-if [ -f /opt/coder/.env ]; then
-  install -m 600 /opt/coder/.env "${BACKUP_DIR}/coder.env.tmp.$$"
-  mv -f "${BACKUP_DIR}/coder.env.tmp.$$" "${BACKUP_DIR}/coder.env"
-else
-  echo "Warnung: /opt/coder/.env fehlt – keine .env-Kopie in ${BACKUP_DIR} angelegt." >&2
-fi
-
 TIMESTAMP=$(date +%Y-%m-%d_%H%M%S)
 FINAL="${BACKUP_DIR}/coder_${TIMESTAMP}.sql.gz"
 # Der Lock serialisiert eigene Läufe; auch innerhalb derselben Sekunde oder
@@ -108,7 +94,8 @@ done
 TMP="${FINAL}.tmp.$$"
 # Räumt bei Abbruch (inkl. ENOSPC mitten im Stream) auf: nie partielle
 # Finaldatei (F-005). Gleiche Partition, daher atomares mv unten.
-cleanup() { rm -f "${TMP}"; }
+ENV_TMP="${BACKUP_DIR}/coder.env.tmp.$$"
+cleanup() { rm -f "${TMP}" "${ENV_TMP}"; }
 trap cleanup EXIT
 
 if docker exec coder-postgres pg_dump -U coder coder | gzip > "${TMP}"; then
@@ -152,10 +139,21 @@ if [ -n "${PREV_DUMP:-}" ]; then
   fi
 fi
 
-mv "${TMP}" "${FINAL}"
-# mv hat übernommen, trap muss nichts mehr räumen.
+mv -T "${TMP}" "${FINAL}"
+
+# Der geprüfte Dump bleibt auch ohne .env nutzbar (Restore-Pfad B).
+# Erst die tatsächlich kopierten Werte prüfen, dann die letzte Kopie ersetzen.
+# shellcheck source=scripts/lib/coder-env.sh
+. /opt/coder/lib/coder-env.sh
+if ! { [ -f /opt/coder/.env ] && [ ! -L /opt/coder/.env ] &&
+       install -m 600 /opt/coder/.env "$ENV_TMP" &&
+       check_coder_env "$ENV_TMP" &&
+       mv -fT "$ENV_TMP" "${BACKUP_DIR}/coder.env"; }; then
+  echo "backup.sh: SQL-Dump gesichert, aber .env-Kopie fehlgeschlagen. Letzte Kopie bleibt unverändert." >&2
+  logger -t coder-backup "FEHLGESCHLAGEN: .env-Kopie; SQL-Dump gesichert" || true
+  exit 1
+fi
 trap - EXIT
-chmod 600 "${FINAL}"
 logger -t coder-backup "Backup OK: ${FINAL} (${DUMP_SIZE} Bytes)" || true
 
 # C1: Zeitstempel des letzten ERFOLGREICHEN Laufs als Prometheus-Metrik

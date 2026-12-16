@@ -39,8 +39,7 @@ Optionen:
   -h, --help          Diese Hilfe
 
 Voraussetzungen:
-  coder (eingeloggt), jq. CODER_URL wird bei Bedarf aus der
-  coder-Konfiguration gelesen.
+  coder, jq. CLI-Login oder CODER_URL und CODER_SESSION_TOKEN.
 EOF
 }
 
@@ -70,25 +69,26 @@ else
   command -v coder >/dev/null || die "coder nicht gefunden"
   command -v jq >/dev/null || die "jq nicht gefunden"
 
-  if [ -z "${CODER_URL:-}" ]; then
-    cfg="${CODER_CONFIG_DIR:-$HOME/.config/coderv2}"
-    if [ -r "$cfg/url" ]; then
-      # Der gespeicherte Wert kann einen Pfad enthalten (z. B. /templates);
-      # die API hängt /api/v2 direkt an den Host.
-      CODER_URL="$(sed 's#^\(https\?://[^/]*\).*#\1#' "$cfg/url")"
-    fi
-  fi
-  [ -n "${CODER_URL:-}" ] || die "CODER_URL ist nicht gesetzt"
-  export CODER_URL
+  # shellcheck source=tools/coder-login.inc.sh
+  . "$(dirname "${BASH_SOURCE[0]}")/coder-login.inc.sh"
+  load_coder_login
 
   coder list --all -o json > "$WORK/workspaces.json" 2>/dev/null \
     || die "coder list fehlgeschlagen (Login?)"
-  coder provisioner jobs list -o json -l "$LIMIT" > "$WORK/jobs.json" 2>/dev/null \
+  # Coder 2.38 meldet leere Joblisten auch mit -o json als Klartext.
+  coder provisioner jobs list -o json -l "$LIMIT" 2>/dev/null \
+    | sed 's/^No provisioner jobs found$/[]/' > "$WORK/jobs.json" \
     || die "coder provisioner jobs list fehlgeschlagen (Rechte? Login?)"
+  unset CODER_SESSION_TOKEN
 fi
 
+for file in workspaces jobs; do
+  jq -se 'length == 1 and (.[0] | type == "array")' "$WORK/$file.json" > /dev/null 2>&1 \
+    || die "Ungültige oder fehlende Liste in $file.json"
+done
+
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-snum="${SINCE%?}"
+snum=$((10#${SINCE%?}))
 sunit="${SINCE: -1}"
 case "$sunit" in
   s) mult=1 ;;
@@ -100,7 +100,7 @@ SINCE_TS="$(date -u -d "@$(( $(date +%s) - snum * mult ))" +%Y-%m-%dT%H:%M:%SZ)"
 
 VERSION="unbekannt"
 if [ -z "$FROM_JSON" ]; then
-  VERSION="$(curl -fsS --max-time 10 "$CODER_URL/api/v2/buildinfo" 2>/dev/null \
+  VERSION="$(curl -q -fsS --max-time 10 "$CODER_URL/api/v2/buildinfo" 2>/dev/null \
     | jq -r '.version // empty' 2>/dev/null || true)"
   [ -n "${VERSION:-}" ] || VERSION="unbekannt"
 fi

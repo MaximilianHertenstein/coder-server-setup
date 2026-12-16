@@ -28,15 +28,17 @@ grep -qx 'http_port 127.0.0.1:3128' "${CONF}" \
   && pass "Squid lauscht nur auf 127.0.0.1:3128" \
   || fail "Squid lauscht nicht ausschließlich auf 127.0.0.1:3128"
 
-for ziel in .pypi.org .pythonhosted.org .maven.apache.org .maven.org; do
-  grep -q "acl erlaubte_ziele dstdomain .*${ziel}" "${CONF}" \
+for ziel in pypi.org files.pythonhosted.org repo.maven.apache.org repo1.maven.org; do
+  grep -F 'acl erlaubte_ziele dstdomain -n ' "${CONF}" | grep -Fwq "$ziel" \
     && pass "Allowlist enthält ${ziel}" \
     || fail "Allowlist enthält ${ziel} nicht"
 done
 
 grep -q '^http_access deny all$' "${CONF}" \
   && pass "Standard ist deny all" || fail "http_access deny all fehlt"
-grep -q '^http_access allow CONNECT SSL_ports erlaubte_ziele$' "${CONF}" \
+[ "$(grep -c '^http_access allow ' "${CONF}" || true)" -eq 1 ] \
+  && grep -qx 'acl SSL_ports port 443' "${CONF}" \
+  && grep -qx 'http_access allow CONNECT SSL_ports erlaubte_ziele' "${CONF}" \
   && pass "CONNECT nur auf 443 und erlaubte Ziele" \
   || fail "CONNECT-Regel fehlt oder ist zu weit"
 grep -q '^cache deny all$' "${CONF}" \

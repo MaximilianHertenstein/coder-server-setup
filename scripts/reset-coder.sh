@@ -66,45 +66,38 @@ if ! flock -w 300 8; then
 fi
 export CODER_MAINTENANCE_LOCK_HELD=1
 
-# Compose-Projektname determinieren (F-004/P-016): Default = Verzeichnisname
-# (/opt/coder -> "coder"), aber per -p/Env überstimmbar – daher aus
-# "docker compose config" lesen, nie raten. Leer/Fehler = Abbruch.
-PROJECT=$(docker compose config | awk '/^name:/ {print $2}') || {
-  echo "Fehler: Compose-Konfiguration nicht lesbar – Reset abgebrochen." >&2
-  exit 1
-}
-if [ -z "${PROJECT:-}" ]; then
-  echo "Fehler: Compose-Projektname unklar (docker compose config liefert kein 'name:'). Abbruch, nichts wurde verändert." >&2
-  exit 1
-fi
+# shellcheck source=scripts/lib/compose-volumes.sh
+. /opt/coder/lib/compose-volumes.sh
+check_coder_project
+PROJECT=coder
 
-echo "############################################################"
-echo "Inventar VOR dem Reset – Harte Regel:"
-echo "es darf KEINE Nicht-Compose-Container geben. Workspace-Container"
-echo "entstehen über den Docker-Socket, nicht über docker-compose.yml –"
-echo "'down' erfasst sie nicht; mit gelöschter DB liefen sie verwaist"
-echo "weiter (Namens-/Port-Konflikte beim Neuaufbau). Labels sind dabei"
-echo "egal: ALLE Nicht-Compose-Container sind ZUERST von Hand entfernen."
-FOREIGN_LIST="$(docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}' \
-  | awk -v p="${PROJECT}" -F'\t' '$3 != p {print "  fremd: " $1 " (" $2 ")"}')" || {
-  echo "Fehler: Container-Inventar nicht lesbar – Reset abgebrochen, nichts gelöscht." >&2
+check_containers() {
+  local FOREIGN_LIST
+  FOREIGN_LIST="$(docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}' \
+    | awk -v p="${PROJECT}" -F'\t' '$3 != p {print "  fremd: " $1 " (" $2 ")"}')" || {
+    echo "Fehler: Container-Inventar nicht lesbar – Reset abgebrochen, nichts gelöscht." >&2
+    exit 1
+  }
+  if [ -n "${FOREIGN_LIST}" ]; then
+    echo "Fehler: Nicht-Compose-Container vorhanden – Abbruch VOR 'docker compose down'." >&2
+    printf '%s\n' "${FOREIGN_LIST}" >&2
+    echo "Workspace-Daten sichern und fremde Container zuerst klären. Auch --force hebt diese Prüfung nicht auf." >&2
+    exit 1
+  fi
+}
+check_containers
+echo "Ermittle Datenbank-, Grafana- und Prometheus-Volumes (Projekt: ${PROJECT})..."
+VOLUMES_TO_DELETE=$(coder_data_volumes) || {
+  echo "Fehler: Volume-Inventar unklar – Reset abgebrochen, nichts gelöscht." >&2
   exit 1
 }
-if [ -n "${FOREIGN_LIST}" ]; then
-  printf '%s\n' "${FOREIGN_LIST}"
-fi
-echo "(Compose-eigene Container mit project=${PROJECT} sind oben nicht gelistet.)"
-echo "############################################################"
-if [ -n "${FOREIGN_LIST}" ]; then
-  echo "Fehler: Nicht-Compose-Container vorhanden (Inventar oben) – Reset abgebrochen, nichts wurde verändert." >&2
-  echo "Zuerst aufräumen, dann Reset erneut starten:" >&2
-  printf '%s\n' "${FOREIGN_LIST}" >&2
-  echo "  Inhalt vorher ansehen (docker inspect <name>), dann: docker rm -f <name>" >&2
-  echo "  --force hebt diese Klemme NICHT auf – sie schützt vor verwaisten Containern." >&2
+if [ -z "$VOLUMES_TO_DELETE" ]; then
+  echo "Fehler: Keine Daten-Volumes für project=${PROJECT} gefunden. Abbruch, nichts angefasst." >&2
   exit 1
 fi
 echo "############################################################"
 echo "WARNUNG: Das löscht unwiderruflich:"
+printf '%s\n' "$VOLUMES_TO_DELETE"
 echo "  - Datenbank (alle Nutzer, Workspaces, Templates)"
 echo "  - Grafana-Dashboards/-Einstellungen"
 echo "  - Prometheus-Metrikverlauf"
@@ -154,30 +147,11 @@ else
   fi
 fi
 
-echo "Ermittle Datenbank-, Grafana- und Prometheus-Volumes (Projekt: ${PROJECT})..."
-# F-004/P-016: Filter um project-Label eingeschränkt (generische volume-Namen
-# kollidieren sonst mit jedem zweiten Stack), Treffer anzeigen, zeilenweise
-# löschen, Allowlist als Guard. Leer-Fall = harter Abbruch VOR rm .env.
-VOLUMES_TO_DELETE=""
-for VOL_LABEL in postgres_data grafana_data prometheus_data; do
-  case "${VOL_LABEL}" in
-    postgres_data|grafana_data|prometheus_data) ;;
-    *) echo "Fehler: unerwartetes Volume-Label '${VOL_LABEL}' (Allowlist). Abbruch." >&2; exit 1 ;;
-  esac
-  if ! VOLUME_LIST=$(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT}" --filter "label=com.docker.compose.volume=${VOL_LABEL}"); then
-    echo "Fehler: Volume-Inventar nicht lesbar – Reset abgebrochen, nichts gelöscht." >&2
-    exit 1
-  fi
-  while IFS= read -r VOL_NAME; do
-    [ -n "${VOL_NAME}" ] || continue
-    echo "  gefunden: ${VOL_NAME} (${VOL_LABEL})"
-    VOLUMES_TO_DELETE="${VOLUMES_TO_DELETE}${VOL_NAME}"$'\n'
-  done <<< "$VOLUME_LIST"
-done
-
-if [ -z "${VOLUMES_TO_DELETE//[$'\n ']/}" ]; then
-  echo "Fehler: kein einziges Compose-Volume für project=${PROJECT} gefunden (Label-Mismatch?)." >&2
-  echo "Abbruch – nichts angefasst: Stack läuft weiter, Volumes und .env sind unverändert." >&2
+# Während Backup und Bestätigung können sich die Ziele geändert haben.
+check_coder_project
+check_containers
+if ! current=$(coder_data_volumes) || [ "$current" != "$VOLUMES_TO_DELETE" ]; then
+  echo "Fehler: Volume-Inventar geändert oder nicht prüfbar. Abbruch vor dem Stoppen." >&2
   exit 1
 fi
 

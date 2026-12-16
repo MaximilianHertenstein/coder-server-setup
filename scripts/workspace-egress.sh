@@ -47,49 +47,14 @@ esac
 # nur auf 443. Quelle: OIDC_INTERNAL_HOST in /opt/coder/oidc.env; leer oder
 # ungültig = keine Ausnahme. Workspace-Netze bleiben gesperrt.
 OIDC_ENV_FILE="${OIDC_ENV_FILE:-/opt/coder/oidc.env}"
-
-valid_ipv4() {
-  local ip=$1 a b c d o
-  case "${ip}" in
-    *[!0-9.]*|'') return 1 ;;
-  esac
-  IFS=. read -r a b c d <<< "${ip}"
-  [ -n "${a}" ] && [ -n "${b}" ] && [ -n "${c}" ] && [ -n "${d}" ] || return 1
-  for o in "${a}" "${b}" "${c}" "${d}"; do
-    [ "${o}" -ge 0 ] 2> /dev/null && [ "${o}" -le 255 ] 2> /dev/null || return 1
-  done
-  return 0
-}
-
+# shellcheck source=scripts/lib/oidc-config.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/oidc-config.sh"
 _oidc_internal_host=""
-_oidc_enabled=""
-if [ -r "${OIDC_ENV_FILE}" ]; then
-  _oidc_enabled="$(sed -n 's/^[[:space:]]*OIDC_ENABLED[[:space:]]*=[[:space:]]*//p' "${OIDC_ENV_FILE}" | tail -n1)"
-  _oidc_enabled="${_oidc_enabled%$'\r'}"
-  _oidc_enabled="${_oidc_enabled#\'}"
-  _oidc_enabled="${_oidc_enabled%\'}"
-  _oidc_enabled="${_oidc_enabled#\"}"
-  _oidc_enabled="${_oidc_enabled%\"}"
-  _oidc_enabled="${_oidc_enabled,,}"
-  _oidc_internal_host="$(sed -n 's/^[[:space:]]*OIDC_INTERNAL_HOST[[:space:]]*=[[:space:]]*//p' "${OIDC_ENV_FILE}" | tail -n1)"
-  _oidc_internal_host="${_oidc_internal_host%$'\r'}"
-  _oidc_internal_host="${_oidc_internal_host#\'}"
-  _oidc_internal_host="${_oidc_internal_host%\'}"
-  _oidc_internal_host="${_oidc_internal_host#\"}"
-  _oidc_internal_host="${_oidc_internal_host%\"}"
-  valid_ipv4 "${_oidc_internal_host}" || _oidc_internal_host=""
+if ! oidc_load_config "$OIDC_ENV_FILE"; then
+  echo "Keine OIDC-Ausnahme: $OIDC_ERROR" >&2
+elif [ "$OIDC_ACTIVE" -eq 1 ]; then
+  _oidc_internal_host=$OIDC_INTERNAL_HOST
 fi
-
-# OIDC aus oder auto ohne Zugangsdaten: keine Ausnahme. Sonst bliebe nach
-# dem Abschalten eine alte RETURN-Regel vor den DROPs stehen.
-case "${_oidc_enabled}" in
-  false|no|off|0) _oidc_internal_host="" ;;
-  auto|'')
-    _oidc_client_id="$(sed -n 's/^[[:space:]]*CODER_OIDC_CLIENT_ID[[:space:]]*=[[:space:]]*//p' "${OIDC_ENV_FILE}" 2> /dev/null | tail -n1)"
-    _oidc_secret="$(sed -n 's/^[[:space:]]*CODER_OIDC_CLIENT_SECRET[[:space:]]*=[[:space:]]*//p' "${OIDC_ENV_FILE}" 2> /dev/null | tail -n1)"
-    [ -n "${_oidc_client_id}" ] && [ -n "${_oidc_secret}" ] || _oidc_internal_host=""
-    ;;
-esac
 
 _compose_subnet=""
 if command -v docker > /dev/null 2>&1; then
@@ -100,18 +65,14 @@ fi
 # Alte OIDC-Ausnahmen entfernen. Die aktuelle bleibt stehen; dadurch ist der
 # zweite Lauf idempotent, ein Hostwechsel oder Abschalten räumt aber auf.
 if [ -n "${_compose_subnet}" ]; then
+  _rules="$(iptables -S DOCKER-USER)"
   while IFS= read -r _rule; do
-    case "${_rule}" in
-      "-A DOCKER-USER "*"-s ${_compose_subnet} "*"-d "*"/32 -p tcp --dport 443 -j RETURN"*) ;;
-      *) continue ;;
-    esac
-    if [ -n "${_oidc_internal_host}" ] \
-      && [[ "${_rule}" == *"-d ${_oidc_internal_host}/32 "* ]]; then
-      continue
-    fi
-    # shellcheck disable=SC2086 # Regel-Spezifikation wird absichtlich zerlegt.
-    iptables -D DOCKER-USER ${_rule#-A DOCKER-USER } 2> /dev/null || true
-  done < <(iptables -S DOCKER-USER 2> /dev/null || true)
+    # iptables -S ergänzt auf Debian das implizite Match „-m tcp“.
+    [[ "$_rule" =~ ^"-A DOCKER-USER -s ${_compose_subnet} -d "([0-9.]+)/32" -p tcp"(" -m tcp")?" --dport 443 -j RETURN"$ ]] || continue
+    _host=${BASH_REMATCH[1]}
+    [ "$_host" != "$_oidc_internal_host" ] || continue
+    iptables -D DOCKER-USER -s "$_compose_subnet" -d "$_host/32" -p tcp --dport 443 -j RETURN
+  done <<< "$_rules"
 fi
 
 if [ -n "${_oidc_internal_host}" ] && [ -n "${_compose_subnet}" ]; then
