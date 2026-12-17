@@ -57,7 +57,7 @@ else
   fail "Pull-Lauf endet mit Fehler trotz erreichbarer Images"
 fi
 
-templates=(sql python pandoc-typst html-css java cpp)
+templates=(sql python pandoc-typst html-css java cpp java-intellij)
 for template in "${templates[@]}"; do
   grep -Fxq "pull -q ghcr.io/maximilianhertenstein/coder-${template}:latest" "${WORK}/calls" \
     && pass "Pull für ${template}:latest" || fail "Pull für ${template}:latest fehlt"
@@ -84,7 +84,7 @@ fi
 grep -q 'FEHLER ghcr.io/maximilianhertenstein/coder-python:latest' "${WORK}/out2" \
   && pass "Fehlschlag wird protokolliert" \
   || fail "Fehlerzeile fehlt"
-grep -q 'ok ghcr.io/maximilianhertenstein/coder-cpp:latest' "${WORK}/out2" \
+grep -q 'ok ghcr.io/maximilianhertenstein/coder-java-intellij:latest' "${WORK}/out2" \
   && pass "nach fehlgeschlagenem Pull folgen die weiteren Images" || fail "Pull-Lauf bricht vorzeitig ab"
 
 # --- Units und Einbindung im Setup ----------------------------------------

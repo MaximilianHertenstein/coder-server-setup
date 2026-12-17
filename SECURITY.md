@@ -124,8 +124,8 @@ für Nutzer bleibt erforderlich.
 - Unterrichts-Workspaces erreichen ausschließlich Coder und den lokalen
   Paket-Proxy. Jeder Workspace verwendet ein eigenes internes
   Docker-Bridge-Netz (`internal = true`) ohne Default-Gateway und ohne
-  Internet und bindet als Host-Pfade nur `/run/coder-workspace-relay` und
-  `/run/coder-package-relay` lesend ein. Der Host reserviert dafür einen
+  Internet. Die erlaubten [Host-Pfade](#erlaubt) sind schreibgeschützt.
+  Der Host reserviert für die Workspace-Netze einen
   eigenen Docker-Adresspool (`default-address-pools`, Standard
   `198.18.0.0/16` mit `/24` pro Workspace); der Docker-Standardpool reicht
   nur für wenige Netze. Der Bereich darf nicht im Schulnetz liegen
@@ -223,6 +223,11 @@ kein Internet) und Workspace-Volumes. Unterrichts-Templates binden
 die Sockets erreichen nur Coder und den lokalen Paket-Proxy. Der
 Paket-Proxy lässt ausschließlich PyPI und Maven Central durch;
 `HTTP(S)_PROXY` zeigt auf den lokalen Socat vor dem Socket.
+
+Nur `java-intellij` darf zusätzlich `/opt/coder-idea/<Version>` als
+`/opt/idea` schreibgeschützt einbinden. Der Ordner enthält ausschließlich
+das von root installierte, per SHA-256 geprüfte JetBrains-Backend.
+Profile und Projektdateien liegen im jeweiligen Home-Volume.
 
 `network_mode = "none"` ist für Coder-Workspaces unbrauchbar: Tailscale
 wertet das Netz als „down“, solange keine Nicht-Loopback-Adresse existiert

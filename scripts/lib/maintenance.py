@@ -18,7 +18,7 @@ from uuid import UUID
 
 
 PREFIX = "/maintenance/v1/"
-SCHOOL = {"cpp", "html-css", "java", "pandoc-typst", "python", "sql"}
+SCHOOL = {"cpp", "html-css", "java", "java-intellij", "pandoc-typst", "python", "sql"}
 STATES = {"pending", "starting", "running", "stopping", "stopped", "failed",
           "canceling", "canceled", "deleting", "deleted"}
 ERRORS = {

@@ -59,8 +59,10 @@ with patch.object(m, "coder") as api:
     config.write_text(json.dumps(auth))
     print("PASS: Gesperrt, falscher Schlüssel, Leserechte, Ablauf und fremde Operationen")
 
-    api.return_value = [dict(name="PRIVATE", active_version_id=active, created_by_name="PRIVATE")]
-    assert request("templates", 200) == [dict(template="other", active_version=active)]
+    for template in ("java-intellij", "agda", "haskell", "PRIVATE"):
+        api.return_value = [dict(name=template, active_version_id=active, created_by_name="PRIVATE")]
+        expected = "java-intellij" if template == "java-intellij" else "other"
+        assert request("templates", 200) == [dict(template=expected, active_version=active)]
     other = dict(ws, id=str(uuid4()), template_name="PRIVATE")
     api.side_effect = [dict(page, count=2), dict(workspaces=[other], count=2)]
     rows = request("workspaces", 200)

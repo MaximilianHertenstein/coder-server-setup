@@ -2347,7 +2347,7 @@ write_managed "/opt/coder/pull-workspace-images.sh" 755 <<'EOF'
 set -euo pipefail
 
 rc=0
-for template in sql python pandoc-typst html-css java cpp; do
+for template in sql python pandoc-typst html-css java cpp java-intellij; do
   img="ghcr.io/maximilianhertenstein/coder-${template}:latest"
   if out="$(docker pull -q "$img" 2>&1)"; then
     printf '%s ok %s %s\n' "$(date -Is)" "$img" "$out"

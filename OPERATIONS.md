@@ -250,7 +250,7 @@ Wartungsschlüssel, 502 kann auf einen abgelaufenen Coder-Token hinweisen.
 **Änderungen für eine Stunde freigeben:** Im Wartungskonto mit
 `./tools/maintenance.sh keygen write` eine zweite Prüfsumme erzeugen.
 Auf der Schul-VM `sudo /opt/coder/maintenance-access.sh grant SCHREIBHASH`
-ausführen. Das erlaubt Änderungen an allen sechs Unterrichts-Templates
+ausführen. Das erlaubt Änderungen an allen sieben Unterrichts-Templates
 auf Workspace-Ebene. Nur den beauftragten Workspace bearbeiten:
 
 ```bash
@@ -345,7 +345,7 @@ Zeiten in `Europe/Berlin`.
 | 01:00 | `/etc/cron.d/coder-backup` |
 | 02:00 | geplantes Proxmox-Backup (vzdump/PBS); für den Gast-Agenten braucht die VM den virtio-Serial-Channel |
 | 03:00 | automatischer Reboot, wenn Debian-Sicherheitsupdates ihn erfordern (`52-coder-reboot`); Prüfungsphasen vorher abstimmen |
-| 04:30 | `coder-image-pull.timer` lädt die `latest`-Layer für SQL, Python, Pandoc/Typst, HTML/CSS, Java und C++ vor |
+| 04:30 | `coder-image-pull.timer` lädt die `latest`-Layer für SQL, Python, Pandoc/Typst, HTML/CSS, Java, C++ und Java mit IntelliJ vor |
 | Bei Boot und Setup | `coder-egress-firewall.service` setzt die Egress-Regeln nach Docker |
 
 Prüfen mit `systemctl is-active cron`, `systemctl status
@@ -444,10 +444,13 @@ gesperrten Zugänge jeweils tatsächlich aufrufen und Ablehnung prüfen.
 
 ## 13. Unterrichts-Workspaces ohne Internetzugang
 
-Ab `v3` brauchen die Unterrichts-Templates Caddy per HTTPS und
+Die aktiven Unterrichts-Templates brauchen Caddy per HTTPS und
 `coder-workspace-relay.socket` zum Start. `coder-package-relay.socket`
 ermöglicht Paketinstallationen. Vor dem ersten Rollout das Server-Setup
 ausführen. Ein neuer Image-Tag allein erfordert keinen neuen Setup-Lauf.
+Für `java-intellij` vor dem ersten Push und bei jedem IDE-Wechsel
+[das passende Backend installieren](https://github.com/MaximilianHertenstein/coder_templates/tree/main/java-intellij#installation-auf-dem-docker-host).
+Alte Versionen behalten, solange Workspaces sie verwenden.
 
 Vor dem Push des Template-Repos die [Vorabprüfung](tools/README.md#rollout-vorabprüfung)
 auf dem Schulserver ausführen. Die CI aktiviert geänderte Templates direkt.
@@ -507,8 +510,8 @@ Laufzeit über den Paket-Proxy. Er erlaubt HTTPS-Tunnel auf Port 443 zu
 PyPI und Maven Central. Andere Anfragen erhalten 403. Die Allowlist steht in
 `/etc/coder-package-proxy.conf`. Im Workspace zeigt `HTTP(S)_PROXY` auf
 `127.0.0.1:3128`, davor liegt ein Socat auf dem lesend eingebundenen
-`/run/coder-package-relay/proxy.sock`. Maven bekommt die Proxy-Werte über
-`MAVEN_OPTS`.
+`/run/coder-package-relay/proxy.sock`. Java ab `v4` und Java mit IntelliJ
+ab `v1` setzen den Proxy in `/opt/maven/conf/settings.xml`.
 
 Im Workspace prüfen:
 
@@ -519,8 +522,8 @@ curl -sS -o /dev/null -w '%{http_connect}\n' https://example.com/ # Proxy-CONNEC
 curl --noproxy '*' -sS --max-time 3 https://example.com/ 2>&1 | tail -n 1  # kein Weg
 ```
 
-Für Java `mvn dependency:get -Dartifact=...` ohne `-o` testen; mit
-`MAVEN_OPTS` läuft der Abruf über den Proxy. Ein neuer Paketquelle-Host
+Für Java `mvn dependency:get -Dartifact=...` ohne `-o` mit einer noch
+nicht vorhandenen Bibliothek testen. Ein neuer Paketquelle-Host
 braucht einen Eintrag in der Allowlist, `systemctl reload
 coder-package-proxy` und einen Template-Test.
 
