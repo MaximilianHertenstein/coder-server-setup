@@ -190,7 +190,7 @@ load_baseline() {
 # einem Seitenfehler ältere Ereignisse beim nächsten Versuch.
 process_audit_since() {
   local cutoff="$1" offset=0 total=0 returned=0 page rows stop=0 latest_epoch="${LAST_EPOCH}"
-  local eid etime euser eip eua ewsid ewsname ereason ebuild eepoch
+  local eid etime euser eip eua ewsid ewsname ereason ebuild eepoch epochs
   while :; do
     page="$(api --get \
       --data-urlencode 'q=action:start resource_type:workspace_build' \
@@ -210,9 +210,11 @@ process_audit_since() {
       | map(if . == null or . == "" then "-" else . end) | @tsv
     ' <<< "${page}")" || return 1
 
+    # GNU date verarbeitet die ganze Seite auf einmal, inklusive Zeitzonen und Sekundenbruchteilen.
+    epochs=$(cut -f2 <<< "$rows" | date -f - +%s 2>/dev/null) || return 1
     while IFS=$'\t' read -r eid etime euser eip eua ewsid ewsname ereason ebuild; do
+      read -r eepoch <&3 || return 1
       [ -n "${eid}" ] || continue
-      eepoch="$(date -d "${etime}" +%s 2> /dev/null)" || return 1
       if [ "${eepoch}" -lt "${cutoff}" ]; then
         stop=1
         continue
@@ -234,7 +236,7 @@ process_audit_since() {
       [ "${ignored}" -eq 0 ] || continue
 
       alert_start "${etime}" "${euser}" "${eip}" "${eua}" "${ewsid}" "${ewsname}" "${ereason}" "${ebuild}"
-    done <<< "${rows}"
+    done <<< "${rows}" 3<<< "$epochs"
 
     offset=$((offset + returned))
     if [ "${stop}" -eq 1 ] || [ "${offset}" -ge "${total}" ]; then

@@ -18,8 +18,9 @@ fail() { echo "FAIL: $1"; FAIL=1; }
 
 DOMAIN=${DOMAIN_CODER:-coder.ghse-unterricht.de}
 CODER_CONTAINER=${CODER_CONTAINER:-coder}
-PYPI_TEST=${PYPI_TEST:-https://pypi.org/simple/}
-MAVEN_TEST=${MAVEN_TEST:-https://repo.maven.apache.org/maven2/}
+# Einzelne Paketmetadaten statt der kompletten Verzeichnisse herunterladen.
+PYPI_TEST=${PYPI_TEST:-https://pypi.org/simple/six/}
+MAVEN_TEST=${MAVEN_TEST:-https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.pom}
 SOCAT=${SOCAT:-/usr/bin/socat}
 PORT_PAKET=${PORT_PAKET:-15999}
 
@@ -41,10 +42,7 @@ trap cleanup EXIT
 for paar in \
     "/run/coder-workspace-relay:coder.sock:Coder" \
     "/run/coder-package-relay:proxy.sock:Paket"; do
-  dir=${paar%%:*}
-  rest=${paar#*:}
-  sock=${rest%%:*}
-  name=${rest#*:}
+  IFS=: read -r dir sock name <<< "$paar"
   if [ -S "$dir/$sock" ] \
       && [ "$(stat -c '%a:%u:%g' "$dir" 2>/dev/null)" = "755:0:0" ] \
       && [ "$(stat -c '%a:%u:%g' "$dir/$sock" 2>/dev/null)" = "666:0:0" ]; then
@@ -118,12 +116,12 @@ done
 
 if ! command -v sshd > /dev/null 2>&1; then
   fail "sshd fehlt; SSH-Ports für die Workspace-Sperre nicht prüfbar"
-elif ! sshd -T > /dev/null 2>&1; then
+elif ! ports=$(sshd -T 2>/dev/null | awk '/^port /{print $2}' | sort -u) || [ -z "$ports" ]; then
   fail "sshd -T fehlgeschlagen; SSH-Ports nicht prüfbar"
 elif [ -n "${pool_base}" ]; then
-  pool_re=$(printf '%s' "${pool_base}" | sed 's/\./\\./g')
-  for _p in $(sshd -T 2>/dev/null | awk '/^port /{print $2}' | sort -u); do
-    if ufw status 2>/dev/null | grep -qE "^${_p}/tcp[[:space:]]+DENY[[:space:]]+${pool_re}([[:space:]]|$)"; then
+  for _p in $ports; do
+    if ufw status 2>/dev/null | awk -v port="$_p/tcp" -v pool="$pool_base" \
+        '$1 == port && $2 == "DENY" && $3 == pool {found=1} END {exit !found}'; then
       pass "SSH-Port ${_p}/tcp ist für den Workspace-Pool ${pool_base} gesperrt"
     else
       fail "SSH-Port ${_p}/tcp ist für den Workspace-Pool ${pool_base} NICHT gesperrt"
@@ -166,27 +164,21 @@ else
     exit 1
   fi
 
-  proxy="http://127.0.0.1:${PORT_PAKET}"
-  if [ "$(curl -sS --max-time 20 --noproxy '' -x "$proxy" -o /dev/null -w '%{http_code}' "$PYPI_TEST" 2>/dev/null)" = 200 ]; then
-    pass "PyPI über den Paket-Proxy erreichbar"
-  else
-    fail "PyPI über den Paket-Proxy nicht erreichbar"
-  fi
-  if [ "$(curl -sS --max-time 20 --noproxy '' -x "$proxy" -o /dev/null -w '%{http_code}' "$MAVEN_TEST" 2>/dev/null)" = 200 ]; then
-    pass "Maven Central über den Paket-Proxy erreichbar"
-  else
-    fail "Maven Central über den Paket-Proxy nicht erreichbar"
-  fi
-  if [ "$(curl -sS --max-time 10 --noproxy '' -x "$proxy" -o /dev/null -w '%{http_code}' http://example.com/ 2>/dev/null)" = 403 ]; then
-    pass "Fremde Ziele werden abgewiesen (example.com → 403)"
-  else
-    fail "Fremde Ziele werden nicht abgewiesen"
-  fi
-  if [ "$(curl -sS --max-time 10 --noproxy '' -x "$proxy" -o /dev/null -w '%{http_connect}' https://api.openai.com/v1/models 2>/dev/null)" = 403 ]; then
-    pass "KI-Dienste werden abgewiesen (api.openai.com → 403)"
-  else
-    fail "api.openai.com: unerwartete Antwort"
-  fi
+  probe() {
+    local name=$1 url=$2 timeout=$3 field=$4 expected=$5 code rc=0
+    code=$(curl -q -s --max-time "$timeout" --noproxy '' -x "http://127.0.0.1:$PORT_PAKET" \
+      -o /dev/null -w "%{$field}" "$url") || rc=$?
+    # Ein abgelehnter CONNECT beendet curl mit Fehler trotz gültigem Proxy-Status.
+    if [[ $code == "$expected" && ( $rc == 0 || $field == http_connect ) ]]; then
+      pass "$name über Paket-Proxy → $code"
+    else
+      fail "$name über Paket-Proxy: erwartet $expected, erhalten ${code:-keine Antwort} (curl $rc)"
+    fi
+  }
+  probe PyPI "$PYPI_TEST" 20 http_code 200
+  probe "Maven Central" "$MAVEN_TEST" 20 http_code 200
+  probe example.com http://example.com/ 10 http_code 403
+  probe api.openai.com https://api.openai.com/v1/models 10 http_connect 403
 fi
 
 echo

@@ -19,7 +19,7 @@ ACTIVE="11111111-1111-1111-1111-111111111111"
 cat > "${WORK}/fixture/templates.json" <<EOF
 [
   {"Template": {"name": "sql", "active_version_id": "${ACTIVE}"}},
-  {"Template": {"name": "python", "active_version_id": "${ACTIVE}"}}
+  {"Template": {"name": "python", "active_version_id": "66666666-6666-6666-6666-666666666666"}}
 ]
 EOF
 
@@ -30,7 +30,7 @@ cat > "${WORK}/fixture/workspaces.json" <<EOF
   {"name": "alt-2", "id": "aaaaaaaa-0000-0000-0000-000000000002", "template_name": "sql",
    "latest_build": {"status": "stopped", "template_version_id": "33333333-3333-3333-3333-333333333333"}},
   {"name": "neu", "id": "aaaaaaaa-0000-0000-0000-000000000003", "template_name": "sql",
-   "latest_build": {"status": "stopped", "template_version_id": "${ACTIVE}"}},
+    "latest_build": {"status": "failed", "template_version_id": "${ACTIVE}"}},
   {"name": "laeuft", "id": "aaaaaaaa-0000-0000-0000-000000000004", "template_name": "sql",
    "latest_build": {"status": "running", "template_version_id": "44444444-4444-4444-4444-444444444444"}},
   {"name": "python-ws", "id": "aaaaaaaa-0000-0000-0000-000000000005", "template_name": "python",
@@ -89,6 +89,13 @@ grep -q 'Veraltet: 1 ' "${OUT1}" \
   && pass "--workspace beschränkt die Auswahl" \
   || fail "--workspace wirkt nicht"
 
+bash "$TOOL" --from-json "$WORK/fixture" --template sql --workspace neu > "$OUT1"
+if grep -q 'Veraltet: 0' "$OUT1" && grep -q 'WARNUNG: Letzter Build fehlgeschlagen: 1' "$OUT1"; then
+  pass "aktuelle Version verdeckt keinen fehlgeschlagenen Build"
+else
+  fail "Fehlerstatus auf aktueller Version fehlt"
+fi
+
 if bash "${TOOL}" --from-json "${WORK}/fixture" --template gibt-es-nicht > /dev/null 2>&1; then
   fail "unbekanntes Template wird akzeptiert"
 else
@@ -140,6 +147,7 @@ case "$url" in
     echo '{"id":"bbbbbbbb-1111-2222-3333-444444444444"}' ;;
   */workspaces/*)
     active_now=$ACTIVE
+    if [[ $url == */aaaaaaaa-0000-0000-0000-000000000005 ]]; then active_now=66666666-6666-6666-6666-666666666666; fi
     status=stopped
     installed=22222222-2222-2222-2222-222222222222
     case "$SCENARIO" in
@@ -154,6 +162,27 @@ case "$url" in
 esac
 FAKE
 chmod +x "$WORK/bin/"*
+batch() {
+  PATH="$WORK/bin:$PATH" FIXTURE="$WORK/fixture" ACTIVE="$ACTIVE" CALLS="$WORK/calls" \
+    SCENARIO=normal CODER_URL=https://example.invalid CODER_CONFIG_DIR="$WORK/no-login" \
+    CODER_SESSION_TOKEN=synthetic-token bash "$TOOL" --apply --limit 2 --template "$1" > "$OUT" 2>&1
+}
+: > "$WORK/calls"
+if batch python,sql && [ "$(grep -c '^CLI ' "$WORK/calls" || true)" -eq 2 ] &&
+   [ "$(grep -c -- '-X POST' "$WORK/calls" || true)" -eq 2 ] &&
+   grep -q '66666666.*000005/builds' "$WORK/calls" && grep -q "$ACTIVE.*000001/builds" "$WORK/calls"; then
+  pass "gemeinsamer Abruf, globales Limit und richtige Zielversion je Template"
+else
+  fail "Mehrfachauswahl mit --limit fehlerhaft"
+fi
+for names in sql,unbekannt sql,sql; do
+  : > "$WORK/calls"
+  if batch "$names" || grep -q -- '-X POST' "$WORK/calls"; then
+    fail "$names: ungültige Auswahl nicht vor dem ersten Auftrag abgelehnt"
+  else
+    pass "$names: kompletter Abbruch vor dem ersten Auftrag"
+  fi
+done
 : > "$WORK/calls"
 mkdir "$WORK/login"
 echo 'https://school.invalid/templates' > "$WORK/login/url"

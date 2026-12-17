@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# update-workspaces.sh – setzt Workspaces eines Templates auf die aktive
+# update-workspaces.sh – setzt Workspaces auf die jeweils aktive
 # Template-Version, OHNE sie zu starten.
 #
 # Warum nicht `coder update`: Das startet den Workspace (laut Hilfe: "Will
@@ -9,7 +9,7 @@
 # der Workspace bleibt gestoppt.
 #
 # Aufruf:
-#   ./tools/update-workspaces.sh --template sql            # nur anzeigen
+#   ./tools/update-workspaces.sh --template sql,python     # nur anzeigen
 #   ./tools/update-workspaces.sh --template sql --apply    # ausführen
 #   ./tools/update-workspaces.sh --template sql --workspace <id> --apply
 #
@@ -31,17 +31,17 @@ die() {
 
 usage() {
   cat <<'EOF'
-Setzt Workspaces eines Templates auf die aktive Version, ohne sie zu starten.
+Setzt Workspaces auf die jeweils aktive Version, ohne sie zu starten.
 
 Aufruf:
   update-workspaces.sh --template <name> [--workspace <name>] [--apply]
   update-workspaces.sh --from-json <verzeichnis> --template <name>
 
 Optionen:
-  --template <name>   Template, dessen Workspaces aktualisiert werden
-  --workspace <id/name> Nur diesen Workspace (mehrdeutige Namen werden abgelehnt)
+  --template <liste>  Ein oder mehrere Templates, z. B. sql,python
+  --workspace <id/name> Nur bei einem Template; mehrdeutige Namen werden abgelehnt
   --apply             Wirklich Builds auslösen (Standard: Trockenlauf)
-  --limit <n>         Höchstens n Workspaces bearbeiten
+  --limit <n>         Insgesamt höchstens n Workspaces bearbeiten (0: alle)
   --timeout <sek>     Wartezeit je Build (Standard: 600, danach kein weiterer Build)
   --from-json <dir>   Kein Netzzugriff: liest workspaces.json und templates.json
   -h, --help          Diese Hilfe
@@ -69,6 +69,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$TEMPLATE" ] || die "--template fehlt"
+[[ -z $WORKSPACE || $TEMPLATE != *,* ]] || die "--workspace erfordert genau ein Template"
 [[ "$LIMIT" =~ ^[0-9]+$ ]] && [ "$LIMIT" -ge 0 ] 2>/dev/null || die "--limit erwartet eine gültige Zahl"
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] && [ "$TIMEOUT" -le 3600 ] || die "--timeout erwartet 1–3600 Sekunden"
 command -v jq >/dev/null || die "jq nicht gefunden"
@@ -99,57 +100,53 @@ else
   if [ "$APPLY" -eq 1 ]; then use_curl_session; else unset CODER_SESSION_TOKEN; fi
 fi
 
-ACTIVE="$(jq -er --arg n "$TEMPLATE" '[.[] | select(.Template.name == $n)] | if length == 1 then .[0].Template.active_version_id // empty else empty end' "$WORK/templates.json")" \
-  || die "Template '$TEMPLATE' oder aktive Version nicht eindeutig gefunden"
-if [ -n "$WORKSPACE" ]; then
-  matches=$(jq --arg t "$TEMPLATE" --arg w "$WORKSPACE" '[.[] | select(.template_name == $t and (.name == $w or .id == $w))] | length' "$WORK/workspaces.json")
-  [ "$matches" -eq 1 ] || die "--workspace muss genau einen Workspace treffen; bei gleichen Namen die vollständige Workspace-ID verwenden"
-fi
+# Den ganzen Auftrag vor dem ersten Build prüfen, auch bei mehreren Templates.
+jq -en --slurpfile ws "$WORK/workspaces.json" --slurpfile templates "$WORK/templates.json" \
+  --arg names "$TEMPLATE" --arg w "$WORKSPACE" '
+  def require(condition; message): if condition then . else error(message) end;
+  require([$ws, $templates] | all(length == 1 and (.[0] | type) == "array");
+          "Ungültige Workspace- oder Template-Liste") |
+  ($names | split(",")) as $list |
+  require(($list | length) == ($list | unique | length); "Doppeltes Template") |
+  [$list[] as $name |
+    [$templates[0][].Template | select(.name == $name)] as $t |
+    require(($t | length) == 1 and ($t[0].active_version_id // "") != "";
+            "Template \($name) oder aktive Version nicht eindeutig gefunden") |
+    $t[0].active_version_id as $active |
+    [$ws[0][] | select(.template_name == $name and ($w == "" or .name == $w or .id == $w))] as $all |
+    require($w == "" or ($all | length) == 1; "--workspace nicht eindeutig; vollständige ID verwenden") |
+    [$all[] | select(.latest_build.template_version_id != $active)] as $old |
+    {name: $name, active: $active, outdated: ($old | length),
+     failed: ([$all[] | select(.latest_build.status == "failed")] | length),
+     stopped: [$old[] | select(.latest_build.status == "stopped") |
+               [.name, .id, $name, (.latest_build.template_version_id[0:8] // "-"), $active]]}]
+' > "$WORK/plan.json"
 
-# Auswahl: richtiges Template, optional ein Name, veraltet, gestoppt.
-jq -r --arg n "$TEMPLATE" --arg a "$ACTIVE" --arg w "$WORKSPACE" '
-  .[]
-  | select(.template_name == $n)
-  | select($w == "" or .name == $w or .id == $w)
-  | select(.latest_build.template_version_id != $a)
-  | [.name, .id, .latest_build.status, .latest_build.template_version_id[0:8], $a[0:8]]
-  | @tsv
-' "$WORK/workspaces.json" > "$WORK/outdated.tsv"
+jq -r '.[] | (.stopped | length) as $n |
+  "Template: \(.name)\nAktive Version: \(.active[0:8])",
+  "Veraltet: \(.outdated) (davon gestoppt: \($n), andere: \(.outdated - $n))",
+  (select(.outdated > $n) | "Hinweis: \(.outdated - $n) nicht gestoppte Workspaces werden übersprungen."),
+  (select(.failed > 0) | "WARNUNG: Letzter Build fehlgeschlagen: \(.failed). Bitte ./tools/diagnose.sh prüfen.")
+' "$WORK/plan.json"
 
-TOTAL=$(wc -l < "$WORK/outdated.tsv")
-STOPPED=$(awk -F'\t' '$3 == "stopped"' "$WORK/outdated.tsv" | wc -l)
-OTHER=$((TOTAL - STOPPED))
-
-printf 'Template: %s\n' "$TEMPLATE"
-printf 'Aktive Version: %s\n' "${ACTIVE:0:8}"
-printf 'Veraltet: %d (davon gestoppt: %d, andere: %d)\n' "$TOTAL" "$STOPPED" "$OTHER"
-
-if [ "$OTHER" -gt 0 ]; then
-  printf 'Hinweis: %d Workspaces haben nicht den Status „stopped“ und werden übersprungen.\n' "$OTHER"
-fi
-
-if [ "$STOPPED" -eq 0 ]; then
-  exit 0
-fi
-
-# Ein inzwischen gestarteter Kandidat darf keinen Nachrücker außerhalb
-# der Vorschau ins Wartungsfenster holen.
-awk -F'\t' -v limit="$LIMIT" '$3 == "stopped" {
-  print
-  if (++shown == limit) exit
-}' "$WORK/outdated.tsv" > "$WORK/selected.tsv"
+# Limit vor der erneuten Statusprüfung anwenden: keine Nachrücker.
+jq -r --arg limit "$LIMIT" '
+  ($limit | tonumber) as $n | [.[].stopped[]] |
+  (if $n > 0 then .[:$n] else . end)[] | @tsv
+' "$WORK/plan.json" > "$WORK/selected.tsv"
+[ -s "$WORK/selected.tsv" ] || exit 0
 
 if [ "$APPLY" -eq 0 ]; then
   echo
   echo "Trockenlauf – es wird nichts geändert. Mit --apply ausführen:"
-  awk -F'\t' '{printf "  würde aktualisieren: %s (%s → %s)\n", $1, $4, $5}' "$WORK/selected.tsv"
+  awk -F'\t' '{printf "  würde aktualisieren: %s (%s: %s → %.8s)\n", $1, $3, $4, $5}' "$WORK/selected.tsv"
   exit 0
 fi
 
 COUNT=0
 FAILED=0
 SKIPPED=0
-while IFS=$'\t' read -r name id _ oldv newv; do
+while IFS=$'\t' read -r name id template oldv ACTIVE; do
   # Die Liste kann inzwischen Minuten alt sein. Derselbe aktuelle Snapshot
   # enthält den Workspace-Status und die aktive Template-Version.
   if ! current=$(api "${CODER_URL}/api/v2/workspaces/${id}"); then
@@ -166,7 +163,7 @@ while IFS=$'\t' read -r name id _ oldv newv; do
     continue
   fi
   COUNT=$((COUNT + 1))
-  printf 'aktualisiere %s (%s → %s) … ' "$name" "$oldv" "$newv"
+  printf 'aktualisiere %s (%s: %s → %s) … ' "$name" "$template" "$oldv" "${ACTIVE:0:8}"
   if ! build="$(api -X POST -H 'Content-Type: application/json' -d "{\"transition\":\"stop\",\"template_version_id\":\"$ACTIVE\"}" \
     "${CODER_URL}/api/v2/workspaces/${id}/builds" | jq -er '.id // empty')"; then
     echo "Auftrag nicht bestätigt; für Workspace ${id} kann dennoch ein Build laufen. Keine weiteren Builds ausgelöst." >&2

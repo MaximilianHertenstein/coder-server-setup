@@ -59,7 +59,7 @@ Produktionszugriff. Optionale Compose- und Caddy-Prüfungen brauchen
 Docker. Für Änderungen am Setup folgen zwei vollständige Läufe auf dem
 [Testhost](AGENTEN.md#4-setup-und-templates-testen).
 
-Prüfstand 2026-12-17: 20 Testdateien, 635 lokale `PASS`, 0 `FAIL`.
+Prüfstand 2026-12-17: 20 Testdateien, 644 lokale `PASS`, 0 `FAIL`.
 Auf Hetzner liefen zwei Setup-Durchgänge ohne Warnungen oder Fehler.
 Alle 16 Vorabprüfungen waren erfolgreich. Beim [Restore](RESTORE.md#versionen-und-wiederholung)
 stimmten die Testmarke und die Anzahl der Konten und Workspaces.
@@ -92,7 +92,7 @@ gestartet. Alle 83 Workspaces stehen auf `stopped`.
 | Workspace-App vom Schulnetz aus ist mit eigenem Konto geprüft (DNS, Zertifikat, Agent, Editor). Offen: Labels und Volumes für eine Reset-Probe inventarisieren. | Betreiber | [Reset](OPERATIONS.md#komplett-reset) |
 | Container-DNS mit Schul-Resolvern reparieren, danach Template-Workarounds entfernen. | Betreiber | [Docker-DNS](TROUBLESHOOTING.md#b7-workspace-agent-app-502404-oder-leerer-editor) |
 | Paket-Proxy ist auf dem Schulserver ausgerollt; Vorabprüfung 16/16. Offen: `pip install` und `mvn` ohne `-o` aus einem Schul-Workspace prüfen; fremde Ziele müssen 403 liefern. | Betreiber | [Netzlose Workspaces](OPERATIONS.md#13-unterrichts-workspaces-ohne-internetzugang) |
-| Vor dem ersten IntelliJ-Push das Backend installieren. Danach das GHCR-Paket freigeben und Gateway mit neuem und bestehendem Profil testen. | Betreiber | [Java mit IntelliJ](https://github.com/MaximilianHertenstein/coder_templates/tree/main/java-intellij#installation-auf-dem-docker-host) |
+| Das IntelliJ-Image ist öffentlich. Vor dem ersten Workspace-Start das Backend installieren, dann Gateway mit neuem und bestehendem Profil testen. | Betreiber | [Java mit IntelliJ](https://github.com/MaximilianHertenstein/coder_templates/tree/main/java-intellij#installation-auf-dem-docker-host) |
 | Für Klassenarbeiten Rechner, benötigte Programme und Abgabe festlegen. Falls Coder benötigt wird: getrennten Prüfungszugang absichern und aus dem Prüfungsraum abnehmen. | Lehrkraft + Betreiber + Netzwerkadmin | [Klassenarbeiten](OPERATIONS.md#12-klassenarbeiten-ohne-ki) |
 | Bei leeren Editorseiten Zeitpunkt sowie Agent-/App-Status erfassen. | Betreiber | [Workspace-Diagnose](tools/README.md#pseudonymisierte-diagnose) |
 | IServ meldet `invalid_grant` beim Refresh: Login- und Fehlerzeit vergleichen. | Betreiber + IServ-Admin | [OIDC-Refresh](TROUBLESHOOTING.md#b12-iserv-refresh-invalid_grant) |

@@ -88,9 +88,14 @@ Diese Rohdateien nicht weitergeben.
 ## Workspaces auf eine neue Template-Version heben
 
 ```bash
-./tools/update-workspaces.sh --template sql
+./tools/update-workspaces.sh --template cpp,python,java,html-css,pandoc-typst,sql
 ./tools/update-workspaces.sh --template sql --workspace WORKSPACE_ID --limit 1 --apply
 ```
+
+Ein Aufruf lädt die Listen einmal und prüft alle genannten Templates vor
+dem ersten Auftrag. `--limit` gilt insgesamt, in der angegebenen Reihenfolge.
+`--workspace` ist auf ein Template beschränkt. `Veraltet: 0` vergleicht
+nur Versionen; fehlgeschlagene letzte Builds meldet das Skript separat.
 
 Standard ist der Trockenlauf. `--apply` setzt nur gestoppte Workspaces
 per Stop-Build auf die aktive Version; `coder update` würde sie

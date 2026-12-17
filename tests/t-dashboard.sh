@@ -13,12 +13,13 @@ SETUP="${REPO_ROOT}/setup-coder.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
-awk '/server-load.json" 644 <<.EOF./{f=1;next} f&&/^EOF$/{exit} f' "${SETUP}" > "${WORK}/dash.json"
+python3 -I "$REPO_ROOT/scripts/lib/dashboard.py" > "$WORK/dash.json"
 
-if [ -s "${WORK}/dash.json" ]; then
-  pass "Dashboard-JSON ist im Setup hinterlegt"
+if grep -Fq 'dashboard=$(python3 -I "${SETUP_DIR}/scripts/lib/dashboard.py")' "$SETUP" &&
+   grep -Fq 'server-load.json" 644 <<< "$dashboard"' "$SETUP"; then
+  pass "Setup installiert das erzeugte Dashboard"
 else
-  fail "Dashboard-JSON fehlt im Setup"
+  fail "Dashboard fehlt im Setup"
 fi
 
 if jq -e . "${WORK}/dash.json" > /dev/null 2>&1; then

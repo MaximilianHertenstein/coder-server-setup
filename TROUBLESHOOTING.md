@@ -17,7 +17,7 @@ sudo docker compose config --quiet
 
 | Meldung | Prüfen und beheben |
 |---|---|
-| **A1** Docker-GPG-Fingerprint unerwartet | `sudo gpg --show-keys --with-fingerprint /etc/apt/keyrings/docker.gpg`. Nur nach Abgleich mit der [Docker-Quelle](https://docs.docker.com/engine/install/debian/) einen neuen Pin übernehmen. |
+| **A1** Docker-GPG-Fingerprint unerwartet | Download mit `curl -fsSL https://download.docker.com/linux/debian/gpg \| gpg --show-keys --with-fingerprint` prüfen. Der installierte Schlüssel bleibt erhalten. Nur nach Abgleich mit der [Docker-Quelle](https://docs.docker.com/engine/install/debian/) einen neuen Pin übernehmen. |
 | **A2** `docker info` antwortet nicht | `systemctl status docker`, `sudo journalctl -u docker -n 50`, freier Platz. Docker erst nach Klärung starten. |
 | **A3** `.env` unvollständig oder doppelte Einträge | Beide Passwortschlüssel müssen genau einmal vorkommen. Werte mit einer sicheren Kopie abgleichen und fehlende ergänzen. Bei Totalverlust [Restore Pfad B](RESTORE.md#pfad-b--dump-ohne-env). |
 | **A5** Newline/NUL im `.env`-Wert | Datei lokal mit `sudoedit` korrigieren. Schlüsselzeilen wiederherstellen und Secret-Werte nicht ausgeben oder still trimmen. |

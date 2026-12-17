@@ -54,7 +54,7 @@ cat > "${WORK}/fixture/audit.json" <<EOF
      "additional_fields": {"workspace_id": "${OLD1}", "workspace_name": "alt-laeuft",
        "build_reason": "initiator", "build_number": "2"}},
     {"id": "eeeeeeee-0000-0000-0000-000000000003",
-     "time": "2026-12-08T08:05:00Z", "ip": "10.16.1.21",
+     "time": "2026-12-08T09:05:00.123456+01:00", "ip": "10.16.1.21",
      "user_agent": "",
      "user": {"username": "schueler2"},
      "additional_fields": {"workspace_id": "${OLD2}", "workspace_name": "alt-gestoppt",
@@ -92,7 +92,9 @@ case "$url" in
   */api/v2/audit*)
     [ "${AUDIT_DOWN:-0}" = 0 ] || exit 22
     if [ "${EMPTY_PAGE:-}" = audit ]; then echo '{"count":1,"audit_logs":[]}'; exit; fi
-    if [ "${AUDIT_RETRY:-0}" = 0 ]; then
+    if [ "${BAD_DATE:-0}" = 1 ]; then
+      jq '.audit_logs[2].time = "ungültig"' "$FIXTURE/audit.json"
+    elif [ "${AUDIT_RETRY:-0}" = 0 ]; then
       cat "${FIXTURE}/audit.json"
     elif [[ "$*" == *offset=0* ]]; then
       jq '{count: 2, audit_logs: [.audit_logs[0]]}' "${FIXTURE}/audit.json"
@@ -200,6 +202,13 @@ run_tool watch --once --baseline "${WORK}/old2.tsv" --since 2026-12-08T08:06:00Z
 [ "${RC}" -eq 0 ] && ! grep -q 'ALARM' "${OUT}" \
   && pass "watch ohne Ereignis: Exit 0, kein Alarm" \
   || fail "watch ohne Ereignis: rc=${RC}, $(cat "${OUT}")"
+
+RC=0
+BAD_DATE=1 run_tool watch --once --baseline "$WORK/old2.tsv" --since 2026-12-08T08:00:00Z \
+  > "$OUT" 2>&1 || RC=$?
+[ "$RC" -eq 2 ] && ! grep -q 'ALARM' "$OUT" \
+  && pass "Ungültige Zeit verwirft die ganze Seite statt Ereignisse falsch zuzuordnen" \
+  || fail "Seitenfehler bei ungültiger Zeit nicht erkannt"
 
 RC=0
 AUDIT_DOWN=1 run_tool watch --once --baseline "${WORK}/old2.tsv" > "${OUT}" 2>&1 || RC=$?

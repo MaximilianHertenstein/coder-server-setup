@@ -103,8 +103,9 @@ sudo docker exec coder-caddy caddy validate --config /etc/caddy/Caddyfile --adap
 ```
 
 Prometheus liest Änderungen per `sudo docker kill -s HUP coder-prometheus`.
-Grafana liest sein Provisioning beim Start; das Setup startet Grafana
-bei einer Änderung dieser Dateien neu.
+Grafana prüft die Dashboard-JSON alle 30 Sekunden. Das Setup startet
+Grafana nur neu, wenn die YAML-Datei der Datenquelle oder des Dashboard-
+Providers neuer als der laufende Container ist.
 
 ## 5. Gesundheit prüfen
 
@@ -517,7 +518,7 @@ Im Workspace prüfen:
 
 ```bash
 pip install --no-cache-dir six
-curl -sS -o /dev/null -w '%{http_code}\n' https://pypi.org/simple/
+curl -sS -o /dev/null -w '%{http_code}\n' https://pypi.org/simple/six/
 curl -sS -o /dev/null -w '%{http_connect}\n' https://example.com/ # Proxy-CONNECT: 403
 curl --noproxy '*' -sS --max-time 3 https://example.com/ 2>&1 | tail -n 1  # kein Weg
 ```

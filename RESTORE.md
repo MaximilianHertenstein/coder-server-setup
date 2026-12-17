@@ -116,6 +116,7 @@ Nach jedem Coder-Major-Update und mindestens einmal pro Semester proben.
 | 2026-10-01 | v2.36.6, Pfad A auf Test-VM | 1 min 50 s ohne VM-Boot | ja | API geprüft, Browser offen |
 | 2026-12-01 | v2.38.11, Import in separatem PostgreSQL-18-Container | nicht gemessen | ja | nicht Teil der Probe |
 | 2026-12-16 | v2.38.11, neuer Dump in isoliertem PostgreSQL-18-Container | nicht gemessen | ja, auch Konto- und Workspace-Anzahlen stimmen | nicht Teil der Probe |
+| 2026-12-17 | v2.39.7, neuer Dump in isoliertem PostgreSQL-18-Container | nicht gemessen | ja, auch Konto- und Workspace-Anzahlen stimmen | nicht Teil der Probe |
 
 Abnahmen mit VM-Boot und Proxmox-Backup stehen im
 [README](README.md#offene-punkte--wer-macht-was).

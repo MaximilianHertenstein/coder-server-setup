@@ -38,7 +38,8 @@ set -euo pipefail
 SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Bei einem unvollständigen Transfer vor der ersten Änderung abbrechen.
-for _required in lib/oidc-config.sh lib/maintenance.py maintenance-access.sh; do
+for _required in lib/oidc-config.sh lib/maintenance.py lib/dashboard.py maintenance-access.sh \
+                 backup.sh reset-coder.sh workspace-egress.sh; do
   if [ ! -s "${SETUP_DIR}/scripts/${_required}" ]; then
     echo "Fehler: ${SETUP_DIR}/scripts/${_required} fehlt (Repo unvollständig)." >&2
     exit 1
@@ -420,22 +421,20 @@ else
   echo "Hinweis: kein QEMU-Guest-Agent-Channel (/dev/virtio-ports/org.qemu.guest_agent.0) – qemu-guest-agent nicht installiert; für Proxmox-VM-Backups den Channel in der VM aktivieren und Setup erneut ausführen."
 fi
 install -m 0755 -d /etc/apt/keyrings
-# --batch --yes: existiert die Datei bereits (jeder zweite Lauf), fragt gpg
-# beim Überschreiben per /dev/tty nach – ohne TTY (ssh ohne -t, nohup) kommt
-# "cannot open '/dev/tty'" mit exit 2 und set -e beendet den Lauf in Schritt 1.
-curl -fsSL --retry 3 --retry-delay 5 https://download.docker.com/linux/debian/gpg | gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg
-chmod a+r /etc/apt/keyrings/docker.gpg
-
-# K1/F-018 (billige Hälfte, kein Digest-Pin): Fingerprint des Docker-GPG-Keys
-# gegen den öffentlich dokumentierten Wert prüfen
-# (https://docs.docker.com/engine/install/debian/).
-# Bei Fehlschlag: Fingerprint dort neu abgleichen (Rotation), nicht einfach
-# übernehmen.
-DOCKER_FPR=$(gpg --show-keys --with-colons /etc/apt/keyrings/docker.gpg 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}' || true)
+# Erst nach vollständigem Download und Prüfung genau eines Hauptschlüssels
+# ersetzen. Sonst kann schon der nächste apt-get update am kaputten Key scheitern.
+MANAGED_TMP=$(mktemp /etc/apt/keyrings/.docker.XXXXXX)
+curl -qfsSL --retry 3 --retry-delay 5 https://download.docker.com/linux/debian/gpg |
+  gpg --batch --dearmor > "$MANAGED_TMP"
+DOCKER_FPR=$(gpg --batch --show-keys --with-colons "$MANAGED_TMP" |
+  awk -F: '$1=="pub" || $1=="sec" {primary=1} $1=="fpr" && primary {print $10; primary=0}')
 if [ "${DOCKER_FPR}" != "9DC858229FC7DD38854AE2D88D81803C0EBFCD88" ]; then
-  echo "Fehler: Docker-GPG-Fingerprint unerwartet ('${DOCKER_FPR:-leer}'). Mögliche Rotation – Fingerprint unter https://docs.docker.com/engine/install/debian/ abgleichen, dann Setup erneut laufen lassen." >&2
+  echo "Fehler: Docker-GPG-Fingerprint unerwartet. Schlüssel unter https://docs.docker.com/engine/install/debian/ prüfen." >&2
   exit 1
 fi
+chmod 644 "$MANAGED_TMP"
+mv -fT "$MANAGED_TMP" /etc/apt/keyrings/docker.gpg
+MANAGED_TMP=""
 
 echo \
   "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian \
@@ -1062,29 +1061,9 @@ ${DOMAIN_CODER} {
 }
 EOF
 
-# Prometheus bekommt SIGHUP bei jedem Lauf, solange es läuft –
-# Reload statt Neustart (P-025), ohne Hash-Vergleich: ein SIGHUP auf
-# unveränderte Regeln ist ein No-Op (braucht kein --web.enable-lifecycle).
-# Nur Grafana hat keine Reload-API und braucht weiterhin den Hash – dessen
-# Neustart ist invasiv und bleibt an die tatsächliche Änderung gebunden.
-# Grafana liest Provisioning-Dateien nur beim Start.
-# Ganzer Provisioning-Baum (Datasource + Dashboards): find+sort+sha256,
-# damit auch ein neu hinzugekommener Dashboards-Ordner den Hash ändert.
-# Verzeichnisse vorab anlegen: auf dem Erstlauf existieren sie noch nicht
-# (die install -d unten kommen erst nach dieser Stelle), "find" gäbe dann
-# Exit 1 und pipefail+set -e brächen hier ohne Meldung ab. "|| true" fängt
-# jeden weiteren Pipeline-Fehler ab: falscher Hash bedeutet nur einen
-# zusätzlichen Grafana-Neustart, kein Setup-Abbruch.
-install -d -m 0755 /opt/coder/grafana/provisioning/datasources \
-                  /opt/coder/grafana/provisioning/dashboards
-GRAFANA_PROV_BEFORE=$(find /opt/coder/grafana/provisioning -type f 2>/dev/null | LC_ALL=C sort | xargs -r sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1 || true)
-# Lauf-Status VOR dem Schreiben (gleiche Idee wie CADDY_STATUS, gleiche
-# Begründung: Status statt Running, s. Kommentar dort): nur ein Container,
-# der schon mit der alten Datei lief, braucht danach einen Neustart.
+# Nur ein bereits laufendes Prometheus braucht nach dem Schreiben SIGHUP.
 PROM_CFG_STATUS=$(docker inspect -f '{{.State.Status}}' coder-prometheus 2>/dev/null | tr -d '\r\n' || true)
 PROM_CFG_STATUS="${PROM_CFG_STATUS:-missing}"
-GRAFANA_STATUS=$(docker inspect -f '{{.State.Status}}' coder-grafana 2>/dev/null | tr -d '\r\n' || true)
-GRAFANA_STATUS="${GRAFANA_STATUS:-missing}"
 
 # A2: Erst die Alarmregeln schreiben (eigener Validierer), dann
 # prometheus.yml – der Config-Validierer lädt die rule_files mit und sieht
@@ -1183,312 +1162,13 @@ providers:
       path: /etc/grafana/provisioning/dashboards
 EOF
 
-write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 <<'EOF'
-{
-  "id": null,
-  "uid": "server-load",
-  "title": "Server-Last",
-  "tags": ["coder"],
-  "timezone": "browser",
-  "schemaVersion": 39,
-  "version": 0,
-  "editable": true,
-  "graphTooltip": 1,
-  "refresh": "1m",
-  "time": { "from": "now-6h", "to": "now" },
-  "panels": [
-    {
-      "id": 1,
-      "type": "timeseries",
-      "title": "CPU-Auslastung",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "percent", "min": 0, "max": 100,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "single", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "100 - (avg(rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)", "legendFormat": "Gesamt" }
-      ]
-    },
-    {
-      "id": 2,
-      "type": "timeseries",
-      "title": "Arbeitsspeicher belegt",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "percent", "min": 0, "max": 100,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "single", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "100 * (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes))", "legendFormat": "belegt" }
-      ]
-    },
-    {
-      "id": 3,
-      "type": "timeseries",
-      "title": "Load-Average",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "short", "min": 0,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 0 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "node_load1", "legendFormat": "1 Min" },
-        { "refId": "B", "expr": "node_load5", "legendFormat": "5 Min" },
-        { "refId": "C", "expr": "node_load15", "legendFormat": "15 Min" }
-      ]
-    },
-    {
-      "id": 4,
-      "type": "timeseries",
-      "title": "Wurzelpartition belegt",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "percent", "min": 0, "max": 100,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "single", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "100 * (1 - (node_filesystem_avail_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"} / node_filesystem_size_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"}))", "legendFormat": "/" }
-      ]
-    },
-    {
-      "id": 5,
-      "type": "timeseries",
-      "title": "CPU iowait",
-      "description": "Anteil der CPU-Zeit, in der auf I/O gewartet wurde. Hohe Werte zeigen eine langsame Platte oder viele parallele Starts, nicht Rechenlast.",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "percent", "min": 0, "max": 100,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "single", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "avg(rate(node_cpu_seconds_total{mode=\"iowait\"}[5m])) * 100", "legendFormat": "iowait" }
-      ]
-    },
-    {
-      "id": 6,
-      "type": "timeseries",
-      "title": "Disk-I/O-Auslastung",
-      "description": "Anteil der Zeit, in der das Gerät I/O-Anfragen bedient hat. 100 % heißt dauerhaft beschäftigt.",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "percent", "min": 0, "max": 100,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "100 * rate(node_disk_io_time_seconds_total{device=~\"sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+|xvd[a-z]+\"}[5m])", "legendFormat": "{{device}}" }
-      ]
-    },
-    {
-      "id": 7,
-      "type": "timeseries",
-      "title": "Disk-Durchsatz",
-      "description": "Gelesene und geschriebene Bytes pro Sekunde. Der Peak beim Workspace-Start zeigt Image-Build und MySQL-Seed.",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "Bps", "min": 0,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "rate(node_disk_read_bytes_total{device=~\"sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+|xvd[a-z]+\"}[5m])", "legendFormat": "lesen {{device}}" },
-        { "refId": "B", "expr": "rate(node_disk_written_bytes_total{device=~\"sd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+|xvd[a-z]+\"}[5m])", "legendFormat": "schreiben {{device}}" }
-      ]
-    },
-    {
-      "id": 8,
-      "type": "timeseries",
-      "title": "I/O-Druck (PSI)",
-      "description": "PSI: Zeitanteil, in dem mindestens eine Aufgabe auf I/O gewartet hat bzw. alle Aufgaben blockiert waren. Das ist der direkteste Wert für gefühlte Trägheit.",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "percent", "min": 0, "max": 100,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "rate(node_pressure_io_waiting_seconds_total[5m]) * 100", "legendFormat": "mind. eine Aufgabe wartet" },
-        { "refId": "B", "expr": "rate(node_pressure_io_stalled_seconds_total[5m]) * 100", "legendFormat": "alle Aufgaben warten" }
-      ]
-    },
-    {
-      "id": 9,
-      "type": "timeseries",
-      "title": "Uptime (seit dem letzten Boot)",
-      "description": "Zeit seit dem letzten Boot. Ein Ruecksprung auf 0 markiert einen Reboot; die Luecke davor zeigt, wie lange der Host weg war.",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 32 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "dtdurations", "min": 0,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "single", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "time() - node_boot_time_seconds", "legendFormat": "seit Boot" }
-      ]
-    },
-    {
-      "id": 10,
-      "type": "timeseries",
-      "title": "CPU-Drosselung je Workspace",
-      "description": "Anteil der 100-ms-Perioden, in denen ein Workspace sein CPU-Limit aufgebraucht hatte. Hohe Werte erklaeren traege Kernel-Starts, obwohl die Server-CPU niedrig aussieht.",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 40 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "percent", "min": 0, "max": 100,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "100 * rate(container_cpu_cfs_throttled_periods_total{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}[5m]) / rate(container_cpu_cfs_periods_total{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}[5m])", "legendFormat": "{{name}}" }
-      ]
-    },
-    {
-      "id": 11,
-      "type": "timeseries",
-      "title": "Arbeitsspeicher je Workspace (% des Limits)",
-      "description": "Working Set jedes Workspace-Containers in Prozent seines konfigurierten Speicherlimits.",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 40 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "percent", "min": 0, "max": 100,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "100 * container_memory_working_set_bytes{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"} / (container_spec_memory_limit_bytes{job=\"cadvisor\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"} > 0)", "legendFormat": "{{name}}" }
-      ]
-    },
-    {
-      "id": 12,
-      "type": "timeseries",
-      "title": "CPU je Workspace",
-      "description": "Verbrauchte CPU-Kerne je Workspace. Das Limit sind 2 Kerne; 1.0 heisst ein voll ausgelasteter Kern.",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 48 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "short", "min": 0, "max": 2, "decimals": 2,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "rate(container_cpu_usage_seconds_total{job=\"cadvisor\", cpu=\"total\", image!=\"\", name=~\"coder-.+\", name!~\"coder-(prometheus|node-exporter|grafana|caddy|postgres|cadvisor)\"}[5m])", "legendFormat": "{{name}}" }
-      ]
-    },
-    {
-      "id": 13,
-      "type": "timeseries",
-      "title": "Provisioner: Warteschlange und Build-Dauer",
-      "description": "95. Perzentil der Wartezeit und der Build-Dauer in den letzten fünf Minuten. Ohne messbaren Zähleranstieg bleibt die Linie leer. Steigt die Wartezeit, prüfe, ob alle Daemons belegt sind.",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 56 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "s", "min": 0,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(coderd_provisioner_job_queue_wait_seconds_bucket{job=\"coder\", job_type=\"workspace_build\"}[5m])))", "legendFormat": "Warteschlange p95" },
-        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(coderd_provisionerd_workspace_build_timings_seconds_bucket{job=\"coder\"}[5m])))", "legendFormat": "Build-Dauer p95" }
-      ]
-    },
-    {
-      "id": 14,
-      "type": "timeseries",
-      "title": "Provisioner: laufende Jobs",
-      "description": "Laufende Provisioner-Jobs im Vergleich zur Anzahl der konfigurierten Daemons.",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 56 },
-      "datasource": { "type": "prometheus", "uid": "coder-prometheus" },
-      "fieldConfig": {
-        "defaults": { "unit": "short", "min": 0, "decimals": 0,
-          "custom": { "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 } },
-        "overrides": []
-      },
-      "options": {
-        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "none" }
-      },
-      "targets": [
-        { "refId": "A", "expr": "sum(coderd_provisionerd_jobs_current{job=\"coder\"}) or vector(0)", "legendFormat": "laufende Jobs" },
-        { "refId": "B", "expr": "max(coderd_provisionerd_num_daemons{job=\"coder\"})", "legendFormat": "Daemons" }
-      ]
-    }
-  ]
-}
-EOF
+dashboard=$(python3 -I "${SETUP_DIR}/scripts/lib/dashboard.py")
+write_managed "/opt/coder/grafana/provisioning/dashboards/server-load.json" 644 <<< "$dashboard"
 
 # C1: Zielverzeichnis der Backup-Metrik. MUSS 0755 sein: backup.sh läuft mit
 # "umask 077" und würde das Verzeichnis sonst anlegen, wenn es fehlt – dann
 # könnte node-exporter die Datei nicht lesen und die Metrik bliebe tot.
 install -d -m 0755 /opt/coder/node-textfile
-
-GRAFANA_PROV_AFTER=$(find /opt/coder/grafana/provisioning -type f 2>/dev/null | LC_ALL=C sort | xargs -r sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1 || true)
 
 # Wartungsskripte am Ende von Schritt 2 schreiben, VOR dem Stack-Start:
 # Schritt 3 verlangt bei vorhandenem DB-Volume /opt/coder/backup.sh und bricht
@@ -1692,15 +1372,19 @@ elif [ "${PROM_CFG_STATUS}" = "restarting" ]; then
 else
   echo "Prometheus lief vorher nicht (Status: ${PROM_CFG_STATUS}) – kein SIGHUP (läuft mit der neuen Datei)."
 fi
-if [ "${GRAFANA_PROV_BEFORE}" = "${GRAFANA_PROV_AFTER}" ]; then
-  echo "Grafana-Provisioning unverändert – kein Neustart."
-elif [ "${GRAFANA_STATUS}" != "running" ]; then
-  echo "Grafana-Provisioning neu/geändert, Container lief vorher nicht (Status: ${GRAFANA_STATUS}) – kein Neustart nötig, die gebundenen Provisioning-Dateien greifen beim Start."
-elif docker restart coder-grafana > /dev/null 2>&1; then
-  ok "Grafana neu gestartet, damit Provisioning (Datasource/Dashboards) greift (C3)"
-else
-  warn "Neustart von coder-grafana fehlgeschlagen – Provisioning manuell nachziehen: sudo docker restart coder-grafana (C3)"
-fi
+
+# Dashboard-JSON liest Grafana alle 30 s. Für die beiden YAML-Dateien zählt
+# der tatsächliche Containerstart, auch nach Abbruch oder Compose-Recreate.
+refresh_grafana() {
+  local started newer
+  started=$(docker inspect -f '{{if eq .State.Status "running"}}{{.State.StartedAt}}{{end}}' coder-grafana) || return 1
+  [ -n "$started" ] || return 0
+  newer=$(find "$1"/{datasources/prometheus,dashboards/dashboards}.yml -newermt "$started" -print -quit) || return 1
+  [ -n "$newer" ] || return 0
+  docker restart coder-grafana > /dev/null || return 1
+  ok "Grafana mit geänderter Datenquelle oder Dashboard-Konfiguration neu gestartet"
+}
+refresh_grafana /opt/coder/grafana/provisioning || warn "Grafana-Provisioning prüfen: sudo docker restart coder-grafana"
 
 docker compose ps
 
@@ -2056,20 +1740,22 @@ systemctl enable --now coder-package-proxy.service > /dev/null 2>&1
 systemctl reload-or-restart coder-package-proxy.service > /dev/null 2>&1
 systemctl enable --now coder-package-relay.socket > /dev/null 2>&1
 for _ in {1..10}; do
-  ss -ltnH 'sport = :3128' | grep -q '127\.0\.0\.1:3128' && break
+  listeners=$(ss -ltnH 'sport = :3128' | awk '{print $4}')
+  [ "$listeners" = 127.0.0.1:3128 ] && break
   sleep 1
 done
 if [ -S /run/coder-package-relay/proxy.sock ] &&
    [ "$(stat -c '%a:%u:%g' /run/coder-package-relay)" = "755:0:0" ] &&
    [ "$(stat -c '%a:%u:%g' /run/coder-package-relay/proxy.sock)" = "666:0:0" ] &&
-   ss -ltnH 'sport = :3128' | grep -q '127\.0\.0\.1:3128'; then
+   [ "$listeners" = 127.0.0.1:3128 ]; then
   ok "Paket-Proxy (PyPI, Maven) lauscht nur lokal und ist per Socket erreichbar"
 else
   fail "Paket-Proxy nicht bereit – coder-package-proxy.service und coder-package-relay.socket prüfen"
 fi
-# Gegenprobe ohne Internet: eine fremde Domain muss 403 erhalten. Über
-# HTTP, weil curl bei abgelehntem CONNECT keinen Statuscode liefert.
-if curl -sS -x http://127.0.0.1:3128 --max-time 8 -o /dev/null -w '%{http_code}' http://example.com/ 2>/dev/null | grep -qx '403'; then
+# HTTP ist generell gesperrt. Die Ziel-Allowlist greift erst bei CONNECT.
+proxy_probe=(curl -qs --noproxy '' -x http://127.0.0.1:3128 --max-time 8 -o /dev/null)
+if [ "$("${proxy_probe[@]}" -w '%{http_code}' http://example.com/)" = 403 ] &&
+   [ "$("${proxy_probe[@]}" -w '%{http_connect}' https://example.com/)" = 403 ]; then
   ok "Paket-Proxy weist fremde Ziele ab (example.com → 403)"
 else
   fail "Paket-Proxy lässt example.com nicht sicher abweisen – /etc/coder-package-proxy.conf prüfen"
@@ -2167,23 +1853,13 @@ if grep -qi '^permitrootlogin yes' <<< "${SSHD_EFFECTIVE_CONFIG}"; then
 else
   ok "PermitRootLogin erlaubt kein root-Passwort-Login (prohibit-password/without-password)"
 fi
-# Anker ^ am Zeilenanfang: "443/tcp" soll nicht "8443/tcp" treffen, und die
-# Spaltenabfolge verhindert, dass "22/tcp" von einer ganz anderen Regel kommt.
-if grep -qE '^80/tcp[[:space:]]' <<< "${UFW_STATUS}"; then
-  ok "Port 80/tcp ist in ufw freigegeben"
-else
-  fail "Port 80/tcp fehlt in ufw"
-fi
-if grep -qE '^443/tcp[[:space:]]' <<< "${UFW_STATUS}"; then
-  ok "Port 443/tcp ist in ufw freigegeben"
-else
-  fail "Port 443/tcp fehlt in ufw"
-fi
-if grep -qE '^443/udp[[:space:]]' <<< "${UFW_STATUS}"; then
-  ok "Port 443/udp ist in ufw freigegeben (HTTP/3)"
-else
-  fail "Port 443/udp fehlt in ufw"
-fi
+for port in 80/tcp 443/tcp 443/udp; do
+  if ufw_has "$port" ALLOW Anywhere; then
+    ok "Port $port steht als ALLOW in ufw"
+  else
+    fail "Freigabe für $port fehlt in ufw"
+  fi
+done
 # Grafana 3001: bewusst KEINE
 # ufw-Regel – Loopback-Bindung ist der Schutz; eine stehengebliebene Altregel
 # wäre eine Lug-Regel (behauptet "Schulnetz-Schutz", den Docker ohnehin

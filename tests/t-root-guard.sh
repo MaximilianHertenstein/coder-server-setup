@@ -86,6 +86,31 @@ else
   fail "APT-Helfer mit Fake fehlgeschlagen"
 fi
 
+# Ein fehlgeschlagener Abruf darf die nächste APT-Aktualisierung nicht blockieren.
+sed -n '/^MANAGED_TMP=$(mktemp \/etc\/apt\/keyrings/,/^MANAGED_TMP=""$/p' "$SETUP" |
+  sed "s|/etc/apt/keyrings|$WORK|g" > "$WORK/key.sh"
+for scenario in partial extra valid; do
+  echo original > "$WORK/docker.gpg"
+  SCENARIO="$scenario" bash -euo pipefail -c '
+    curl() { echo neu; [ "$SCENARIO" != partial ]; }
+    gpg() {
+      if [ "$2" = --dearmor ]; then cat; return; fi
+      echo "pub:::::::::"
+      echo "fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:"
+      echo "sub:::::::::"
+      echo "fpr:::::::::SUBKEY:"
+      if [ "$SCENARIO" = extra ]; then echo "pub:::::::::"; echo "fpr:::::::::OTHER:"; fi
+    }
+    source "$1"
+  ' _ "$WORK/key.sh" 2>/dev/null && rc=0 || rc=$?
+  if [[ $scenario == valid && $rc == 0 && $(<"$WORK/docker.gpg") == neu ]] ||
+     [[ $scenario != valid && $rc != 0 && $(<"$WORK/docker.gpg") == original ]]; then
+    pass "APT-Schlüssel: $scenario"
+  else
+    fail "APT-Schlüssel: $scenario"
+  fi
+done
+
 awk '/^check_coder_downgrade\(\)/{f=1} f{print} f&&/^}/{exit}' "$SETUP" > "$WORK/version.sh"
 if [ -s "$WORK/version.sh" ]; then
   printf 'CODER_VERSION=v2.38.11\n' > "$WORK/versions.env"

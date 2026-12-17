@@ -61,6 +61,22 @@ extract() {  # $1=Startanker $2=Endeanker $3=Ausgabedatei
 extract "${GATE_ANCHOR}" "${GATE_END}" "${WORK}/gate.sh" || true
 extract "${APPLY_START}" "${APPLY_END}" "${WORK}/apply.sh" || true
 extract "${CHECK_START}" "${CHECK_END}" "${WORK}/check.sh" || true
+awk '/^for port in 80\/tcp /,/^done$/' "$SETUP" > "$WORK/web.sh"
+if (
+  ok() { echo "ok $1"; }
+  fail() { echo "fail $1"; }
+  export UFW_STATUS=$'80/tcp DENY Anywhere\n443/tcp ALLOW Anywhere\n443/udp ALLOW 192.0.2.1'
+  awk '/^ufw_has\(\)/,/^}/' "$SETUP" > "$WORK/has.sh"
+  # shellcheck disable=SC1091
+  source "$WORK/has.sh"
+  # shellcheck disable=SC1091
+  source "$WORK/web.sh"
+) > "$WORK/web.out" && grep -q '^ok .*443/tcp' "$WORK/web.out" &&
+  grep -q '^fail .*80/tcp' "$WORK/web.out" && grep -q '^fail .*443/udp' "$WORK/web.out"; then
+  pass "Webports: DENY und einzelne Quellfreigaben zählen nicht als ALLOW Anywhere"
+else
+  fail "Webport-Freigaben falsch geprüft"
+fi
 
 for f in gate apply check; do
   bash -n "${WORK}/${f}.sh" && pass "extrahiertes ${f} ist syntaktisch gueltig" || fail "${f}-Syntax"

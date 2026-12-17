@@ -279,22 +279,26 @@ grep -qF '[ "${JAIL_BEFORE}" = "${JAIL_AFTER}" ]' "${SETUP}" \
   && fail "B13: hash-basierte Reload-Entscheidung ist noch im Setup" \
   || pass "B13: keine hash-basierte Reload-Entscheidung (enable --now + reload)"
 
-# --- C3/Erstlauf: Provisioning-Hash darf pipefail nicht killen ---------------
-# Ohne Verzeichnisse liefert find Exit 1; mit pipefail+set -e endet die
-# Zuweisung in einem stillen Abbruch vor Schritt 3 (Review-Fund, Erstlauf).
-PRE_LINE=$(grep -nF 'install -d -m 0755 /opt/coder/grafana/provisioning/datasources' "${SETUP}" | head -n1 | cut -d: -f1)
-BEFORE_LINE=$(grep -nF 'GRAFANA_PROV_BEFORE=' "${SETUP}" | head -n1 | cut -d: -f1)
-if [ -n "${PRE_LINE}" ] && [ -n "${BEFORE_LINE}" ] && [ "${PRE_LINE}" -lt "${BEFORE_LINE}" ]; then
-  pass "C3: Provisioning-Verzeichnisse werden VOR GRAFANA_PROV_BEFORE angelegt"
-else
-  fail "C3: Anlage der Provisioning-Verzeichnisse fehlt vor GRAFANA_PROV_BEFORE (${PRE_LINE:-keine} vs ${BEFORE_LINE:-keine})"
-fi
-HAIRNET=$(grep -cF "cut -d' ' -f1 || true)" "${SETUP}" || true)
-if [ "${HAIRNET}" -eq 2 ]; then
-  pass "C3: beide Provisioning-Hashes mit ||-true (kein stiller pipefail-Abbruch)"
-else
-  fail "C3: || true an den Provisioning-Hashes: ${HAIRNET} statt 2"
-fi
+# Grafana liest nur die Dashboard-JSON selbst neu, die YAML-Dateien beim Start.
+awk '/^refresh_grafana\(\)/,/^}/' "$SETUP" > "$WORK/refresh.sh"
+# shellcheck disable=SC1091
+source "$WORK/refresh.sh"
+docker() {
+  case "$1" in
+    inspect) echo '2026-01-02T00:00:00.123456789Z' ;;
+    restart) touch "$WORK/restarted" ;;
+    *) return 1 ;;
+  esac
+}
+ok() { :; }
+mkdir "$WORK"/{datasources,dashboards}
+touch -d '2026-01-01 UTC' "$WORK"/{datasources/prometheus,dashboards/dashboards}.yml
+touch -d '2026-01-03 UTC' "$WORK/dashboards/server-load.json"
+refresh_grafana "$WORK" && [ ! -e "$WORK/restarted" ] \
+  && pass "Dashboard-Änderung ohne Grafana-Neustart" || fail "unnötiger Grafana-Neustart"
+touch -d '2026-01-03 UTC' "$WORK/datasources/prometheus.yml"
+refresh_grafana "$WORK" && [ -e "$WORK/restarted" ] \
+  && pass "nach Abbruch wird ausstehender Grafana-Neustart nachgeholt" || fail "Grafana-Neustart fehlt"
 
 # --- Review-Runde: Crash-Loop, Projektlabel, Lock-Reihenfolge, Kommentar -----
 grep -qF -- "docker inspect --type container -f '{{.State.Status}}'" "${SETUP}" \
